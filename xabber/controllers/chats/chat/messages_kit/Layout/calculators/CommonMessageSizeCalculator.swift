@@ -12,6 +12,7 @@ import UIKit
 
 public struct MessageAttachmentSizes: Equatable {
     let textLabelSize: CGSize
+    var mediaGrid: ChatMediaGridLayout = .empty
     let imagesContainerSize: CGSize
     let videosContainerSize: CGSize
     let locationsContainerSize: CGSize

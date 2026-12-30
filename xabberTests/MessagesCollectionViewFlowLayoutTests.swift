@@ -137,30 +137,26 @@ final class MessagesCollectionViewFlowLayoutTests: XCTestCase {
             encoding: .utf8
         )
         let body = try XCTUnwrap(functionBody(named: "applyChatDatasource", in: source))
-        let atomicStart = try XCTUnwrap(
-            body.range(of: "runAtomicInitialFrameVisualCommit {")
-        )
-        let standardMarker =
-            "\n        if let preparedLayouts {\n" +
-            "            flowLayout?.cache.install(preparedLayouts)\n" +
-            "        }\n\n" +
-            "        switch mode {"
-        let tail = String(body[atomicStart.lowerBound...])
-        let standardStart = try XCTUnwrap(tail.range(of: standardMarker))
-        let atomicPath = String(tail[..<standardStart.lowerBound])
-        let standardPath = String(tail[standardStart.lowerBound...])
+        let atomicPath = try XCTUnwrap(block(startingWith: "runAtomicInitialFrameVisualCommit {", in: body))
+        let install = try XCTUnwrap(block(startingWith: "let install = {", in: atomicPath))
         let atomicInstall = try XCTUnwrap(
-            atomicPath.range(of: "cache.install(preparedLayouts)")
+            install.range(of: "cache.install(preparedLayouts)")
         )
         let atomicDatasource = try XCTUnwrap(
-            atomicPath.range(of: "self.datasource = items")
+            install.range(of: "self.datasource = items")
         )
-        let atomicReload = try XCTUnwrap(atomicPath.range(of: "reloadData()"))
-        let atomicFinish = try XCTUnwrap(atomicPath.range(of: "finish()"))
         XCTAssertLessThan(atomicInstall.lowerBound, atomicDatasource.lowerBound)
-        XCTAssertLessThan(atomicDatasource.lowerBound, atomicReload.lowerBound)
+
+        // Page updates call finish() and return before the full reload path.
+        let pageUpdate = try XCTUnwrap(block(startingWith: "if let pageUpdate", in: atomicPath))
+        let fullReload = atomicPath[pageUpdate.endIndex...]
+        let reloadInstall = try XCTUnwrap(fullReload.range(of: "install()"))
+        let atomicReload = try XCTUnwrap(fullReload.range(of: "reloadData()"))
+        let atomicFinish = try XCTUnwrap(fullReload.range(of: "finish()"))
+        XCTAssertLessThan(reloadInstall.lowerBound, atomicReload.lowerBound)
         XCTAssertLessThan(atomicReload.lowerBound, atomicFinish.lowerBound)
 
+        let standardPath = body[atomicPath.endIndex...]
         let standardInstall = try XCTUnwrap(
             standardPath.range(of: "cache.install(preparedLayouts)")
         )
@@ -224,8 +220,12 @@ final class MessagesCollectionViewFlowLayoutTests: XCTestCase {
         )
     }
 
-    private func functionBody(named name: String, in source: String) -> String? {
-        guard let nameRange = source.range(of: "func \(name)") else { return nil }
+    private func functionBody(named name: String, in source: String) -> Substring? {
+        block(startingWith: "func \(name)", in: source[...])
+    }
+
+    private func block(startingWith marker: String, in source: Substring) -> Substring? {
+        guard let nameRange = source.range(of: marker) else { return nil }
         guard let openBrace = source[nameRange.lowerBound...].firstIndex(of: "{") else { return nil }
         var depth = 0
         var index = openBrace
@@ -234,7 +234,7 @@ final class MessagesCollectionViewFlowLayoutTests: XCTestCase {
             case "{": depth += 1
             case "}":
                 depth -= 1
-                if depth == 0 { return String(source[openBrace...index]) }
+                if depth == 0 { return source[openBrace...index] }
             default: break
             }
             index = source.index(after: index)

@@ -53,6 +53,30 @@ enum ChatSendButtonReadinessPolicy {
 }
 
 extension ChatViewController {
+    private static let draftWriter = DispatchQueue(label: "chat.drafts", qos: .utility)
+
+    func persistComposerDraft() {
+        guard let input = xabberInputView, !owner.isEmpty, !jid.isEmpty else { return }
+        let key = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: conversationType)
+        let text = draftMessageText.value.map { input.textField.text ?? $0 }
+        let snapshot = input.draftSnapshot()
+        Self.draftWriter.async {
+            do {
+                let realm = try WRealm.safe()
+                guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: key) else { return }
+                let formatting = text.flatMap { snapshot.data(for: $0) }
+                if chat.draftMessage == text && chat.draftFormatting == formatting { return }
+                try realm.write {
+                    chat.draftMessage = text
+                    chat.draftFormatting = formatting
+                }
+            } catch {
+                DDLogDebug("Chat draft persistence failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+
     internal func pendingOrFailedMessageBlocksSend(in realm: Realm) -> Bool {
         guard ChatSendButtonReadinessPolicy.shouldBlockForPendingOrFailedMessages(
             conversationType: self.conversationType
@@ -316,7 +340,9 @@ extension ChatViewController {
                                 title: nickname,
                                 attributed: text
                                )
-                               self.xabberInputView.setComposerBody(item.body, references: item.references.toArray())
+                               self.xabberInputView.setComposerBody(item.body, references: item.referencesForEditing(),
+                                   mentionAllGroup: item.conversationType == .group && item.groupMentionIntent == .all
+                                       ? item.opponent : nil)
                                self.xabberInputView.textViewDidChange(force: true)
                                self.showEditPanel()
                            }
@@ -501,33 +527,12 @@ extension ChatViewController {
         }.disposed(by: self.bag)
 
         
-        let draftOwner = self.owner
-        let draftJID = self.jid
-        let draftConversationType = self.conversationType
-        let draftPersistenceScheduler = ConcurrentDispatchQueueScheduler(qos: .utility)
         self.draftMessageText
             .asObservable()
-            .distinctUntilChanged()
-            .debounce(.milliseconds(800), scheduler: draftPersistenceScheduler)
-            .observe(on: draftPersistenceScheduler)
-            .subscribe { value in
-                do {
-                    let realm  = try WRealm.safe()
-                    try realm.write {
-                        realm.object(
-                            ofType: LastChatsStorageItem.self,
-                            forPrimaryKey: LastChatsStorageItem.genPrimary(
-                                jid: draftJID,
-                                owner: draftOwner,
-                                conversationType: draftConversationType
-                            )
-                        )?.draftMessage = value
-                    }
-                } catch {
-                    DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-                }
-            }.disposed(by: self.bag)
-        
+            .debounce(.milliseconds(800), scheduler: MainScheduler.instance)
+            .subscribe(onNext: { [weak self] _ in self?.persistComposerDraft() })
+            .disposed(by: self.bag)
+
 //        self.bottomVisibleMessageId
 //            .asObservable()
 //            .debounce(.milliseconds(800), scheduler: MainScheduler.asyncInstance)
@@ -590,10 +595,44 @@ extension ChatViewController {
         
     }
     
+    private func observeLocalOMEMO2Profile(in realm: Realm) {
+        let owner = self.owner
+        let identities = realm.objects(SignalIdentityStorageItem.self)
+            .filter("owner == %@ AND jid == %@ AND cryptoBackend == %@", owner, owner, XabberOMEMO2Storage.backend)
+        // Copy only public markers across queues. Ordinary composer and trust changes
+        // reuse the result without loading the protected account on the main thread.
+        let markers = Observable.collection(from: identities)
+            .map { rows -> [Int: String] in
+                rows.reduce(into: [:]) { $0[$1.deviceId] = $1.identityKey ?? "" }
+            }
+            .distinctUntilChanged()
+        let activation = chatNotificationCenter.rx.notification(UIApplication.didBecomeActiveNotification)
+            .map { _ in () }
+            .startWith(())
+        Observable.combineLatest(markers, activation) { markers, _ in markers }
+            .observe(on: ConcurrentDispatchQueueScheduler(qos: .userInitiated))
+            .map { markers in
+                OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) {
+                    let storage = try XabberOMEMO2Storage(owner: owner)
+                    let bundle = try storage.localBundle()
+                    return (bundle.deviceID, bundle.identityKey)
+                }
+            }
+            .observe(on: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self] unavailable in
+                guard let self, self.owner == owner, self.conversationType.isEncrypted else { return }
+                let unavailableOwner = unavailable ? owner : nil
+                guard self.unavailableOMEMO2ProfileOwner != unavailableOwner else { return }
+                self.unavailableOMEMO2ProfileOwner = unavailableOwner
+                self.refreshOmemoSendAvailability()
+            }).disposed(by: bag)
+    }
+
     final func encryptedSubscribtions() throws {
         if !self.conversationType.isEncrypted { return }
 
         let realm = try Realm()
+        observeLocalOMEMO2Profile(in: realm)
         if CommonConfigManager.shared.config.required_time_signature_for_messages {
             let certsCollection = realm.objects(X509StorageItem.self).filter("owner == %@ AND jid == %@", self.owner, self.jid)
             

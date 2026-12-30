@@ -240,6 +240,33 @@ final class ChatAttachmentFlowCoordinatorTests: XCTestCase {
         XCTAssertEqual(delegate.sendCount, 1)
     }
 
+    func testCaptionCannotNotifyEveryoneAfterRoleLossWhilePickerIsOpen() throws {
+        let context = ChatAttachmentFlowContext(owner: "me@example.com", jid: "room@example.com",
+                                                conversationType: .group, forwardedMessageIds: [])
+        let sender = FakeFlowSendCoordinator(result: .sent(referenceCount: 1))
+        let coordinator = makeCoordinator(context: context, sendCoordinator: sender)
+        var role = GroupMemberRole.admin
+        coordinator.mentionSnapshotProvider = {
+            ComposerMentionSnapshot(owner: context.owner, groupJID: context.jid,
+                                    selfMemberID: "me", senderRole: role, members: [])
+        }
+        coordinator.start()
+        let picker = try XCTUnwrap(coordinator.pickerViewController)
+        let input = picker.selectionComposerBarView.captionInputView
+        let token = ComposerMentionCandidate.mentionAll(groupJID: context.jid).mentionEntity
+        input.textView.attributedText = NSAttributedString(string: "@all", attributes: [.composerMention: token])
+        input.textViewDidChange(input.textView)
+        let saved = picker.captionState
+        XCTAssertEqual(saved.payload(for: context)?.groupMentionIntent, .all)
+        role = .member
+        coordinator.chatAttachmentSheetViewController(
+            picker, didRequestSend: [Self.preparedDraft(id: "asset:ready")], captionState: saved)
+        XCTAssertEqual(sender.sendCallCount, 0)
+        XCTAssertIdentical(coordinator.pickerViewController, picker)
+        XCTAssertEqual(input.captionState, saved)
+        XCTAssertFalse(picker.statusBannerView.isHidden)
+    }
+
     func testBlockedSendKeepsPickerPresentedAndDoesNotDismiss() throws {
         let factory = FakeSourceControllerFactory()
         let delegate = FakeFlowDelegate()
@@ -404,6 +431,7 @@ final class ChatAttachmentFlowCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
+        context: ChatAttachmentFlowContext? = nil,
         factory: ChatAttachmentSourceControllerFactory = FakeSourceControllerFactory(),
         delegate: ChatAttachmentFlowCoordinatorDelegate? = nil,
         sendCoordinator: ChatAttachmentSendCoordinating = FakeFlowSendCoordinator(result: .sent(referenceCount: 1)),
@@ -417,7 +445,7 @@ final class ChatAttachmentFlowCoordinatorTests: XCTestCase {
         let presenter = UIViewController()
         let coordinator = ChatAttachmentFlowCoordinator(
             presentingViewController: presenter,
-            context: Self.makeContext(),
+            context: context ?? Self.makeContext(),
             sourceControllerFactory: factory,
             sendCoordinator: sendCoordinator,
             quotaRefresher: quotaRefresher,

@@ -897,7 +897,8 @@ extension Account: XMPPStreamDelegate {
             } else if isCarbonCopy(message) {
                 self.messages.receiveCarbon(message, encryption: encryption,
                     authenticatedSender: authenticatedSender,
-                    authenticatedScheduleDelivery: authenticatedScheduleDelivery)
+                    authenticatedScheduleDelivery: authenticatedScheduleDelivery,
+                    liveIncomingConnectionGeneration: liveIncomingGeneration)
             } else if isCarbonForwarded(message) {
                 self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
             } else {
@@ -1046,7 +1047,8 @@ extension Account: XMPPStreamDelegate {
                 } else {
                     self.messages.receiveCarbon(message, encryption: encryption,
                         authenticatedSender: authenticatedSender,
-                        authenticatedScheduleDelivery: authenticatedScheduleDelivery)
+                        authenticatedScheduleDelivery: authenticatedScheduleDelivery,
+                        liveIncomingConnectionGeneration: liveIncomingGeneration)
                 }
                 
             } else if isCarbonForwarded(message) {

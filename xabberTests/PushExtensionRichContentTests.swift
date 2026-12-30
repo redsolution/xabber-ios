@@ -1,4 +1,5 @@
 import UIKit
+import UserNotifications
 import KissXML
 import XCTest
 @testable import xabber
@@ -69,7 +70,7 @@ final class PushExtensionRichContentTests: XCTestCase {
         )
 
         XCTAssertEqual(preview.mediaItems.first?.kind, .video)
-        XCTAssertEqual(preview.body, "Video, 0:12s")
+        XCTAssertEqual(preview.body, L10n.format("chat_message_video_count", fallback: "Video, %@", arguments: ["0:12s"]))
         XCTAssertEqual(preview.imageURLs, ["https://cdn.example.com/balcony-preview.jpg"])
         assertExactMessageRoute(preview, archivedId: "video-archive-1", messageId: "video-message-1")
     }
@@ -94,7 +95,7 @@ final class PushExtensionRichContentTests: XCTestCase {
         )
 
         XCTAssertEqual(preview.mediaItems.first?.kind, .sticker)
-        XCTAssertEqual(preview.body, "Sticker")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_sticker", fallback: "Sticker"))
         XCTAssertEqual(preview.imageURLs, ["https://cdn.example.com/memoji.png"])
         assertExactMessageRoute(preview, archivedId: "sticker-archive-1", messageId: "sticker-message-1")
     }
@@ -114,7 +115,7 @@ final class PushExtensionRichContentTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(preview.body, "Image")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_image", fallback: "Image"))
         XCTAssertEqual(preview.mediaItems.count, 1)
         XCTAssertEqual(preview.mediaItems.first?.kind, .image)
         XCTAssertNil(preview.mediaItems.first?.url)
@@ -144,7 +145,7 @@ final class PushExtensionRichContentTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(preview.body, "Image")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_image", fallback: "Image"))
         XCTAssertEqual(preview.mediaItems.count, 1)
         XCTAssertEqual(preview.mediaItems.first?.kind, .image)
         XCTAssertNil(preview.mediaItems.first?.url)
@@ -515,21 +516,41 @@ final class PushExtensionRichContentTests: XCTestCase {
         XCTAssertEqual(spy.openChatCount, 0)
     }
 
+    @MainActor
     func testCompactLeftMenuKeepsIncomingRequestCategoriesAfterRootReset() throws {
+        // An unattached menu uses the device idiom, so it never exercises the compact iPad path.
+        let host = UIViewController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 350, height: 780)
+        let split = UISplitViewController(style: .tripleColumn)
+        host.addChild(split)
+        if #available(iOS 17.0, *) {
+            split.traitOverrides.horizontalSizeClass = .compact
+        } else {
+            host.setOverrideTraitCollection(UITraitCollection(horizontalSizeClass: .compact), forChild: split)
+        }
         let menu = LeftMenuViewController()
         menu.previousSelectedKey = nil
+        split.setViewController(menu, for: .primary)
+        split.setViewController(UINavigationController(), for: .supplementary)
+        split.setViewController(UIViewController(), for: .secondary)
+        split.view.frame = host.view.bounds
+        host.view.addSubview(split.view)
+        split.didMove(toParent: host)
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(menu.splitViewController === split)
+        XCTAssertEqual(split.traitCollection.horizontalSizeClass, .compact)
+        XCTAssertEqual(split.view.bounds.width, 350, accuracy: 0.5)
 
-        menu.didSelectRootScreenBy(
-            key: "contacts",
-            category: "show_all_contacts"
-        )
-        menu.didSelectRootScreenBy(
-            key: "groups",
-            category: "show_all_invites"
-        )
+        XCTAssertTrue(menu.didSelectRootScreenBy(key: "contacts", category: "show_all_contacts"))
+        let contacts = try XCTUnwrap(menu.contactsVc)
+        XCTAssertTrue((split.viewController(for: .supplementary) as? UINavigationController)?.topViewController === contacts)
+        XCTAssertEqual(contacts.category, "subscribtions")
 
-        XCTAssertEqual(try XCTUnwrap(menu.contactsVc).category, "subscribtions")
-        XCTAssertEqual(try XCTUnwrap(menu.groupsVc).category, "invitations")
+        XCTAssertTrue(menu.didSelectRootScreenBy(key: "groups", category: "show_all_invites"))
+        let groups = try XCTUnwrap(menu.groupsVc)
+        XCTAssertTrue((split.viewController(for: .supplementary) as? UINavigationController)?.topViewController === groups)
+        XCTAssertEqual(groups.category, "invitations")
+        XCTAssertEqual(contacts.category, "subscribtions")
     }
 
     @MainActor
@@ -650,6 +671,43 @@ final class PushExtensionRichContentTests: XCTestCase {
         ).isEmpty)
     }
 
+    func testSummaryFallbackExcludesUnverifiedContentWhenArchiveIsUnavailable() throws {
+        let incoming = UNMutableNotificationContent()
+        incoming.title = "Unverified sender"
+        incoming.subtitle = "Unverified message"
+        incoming.body = "Unverified body"
+        incoming.threadIdentifier = "private-thread"
+        incoming.categoryIdentifier = PushNotificationCategory.pushMessage
+        let transport = ["body": "encrypted-envelope", "target": "push-target", "target_type": "node", "node": "push-node"]
+        incoming.userInfo = transport
+        incoming.userInfo["owner"] = "other@example.invalid"
+        incoming.userInfo["jid"] = "other-chat@example.invalid"
+        let url = temporaryDirectory.appendingPathComponent("private.png")
+        try XCTUnwrap(makeImage(color: .systemPurple).pngData()).write(to: url)
+        incoming.attachments = [try UNNotificationAttachment(identifier: "private", url: url, options: nil)]
+        incoming.sound = .default
+        incoming.badge = 3
+        incoming.interruptionLevel = .passive
+        incoming.relevanceScore = 0.25
+
+        let content = RichNotificationPresentationPolicy.pushFallbackContent(
+            from: incoming, appName: "Xabber", soundEnabled: false
+        )
+
+        XCTAssertEqual(content.title, "Xabber")
+        XCTAssertEqual(content.body, PushNotificationLocalization.newMessage())
+        XCTAssertTrue(content.subtitle.isEmpty)
+        XCTAssertTrue(content.threadIdentifier.isEmpty)
+        XCTAssertTrue(content.attachments.isEmpty)
+        XCTAssertTrue(PushNotificationRoutePayload(userInfo: content.userInfo) == nil)
+        XCTAssertTrue(content.userInfo as? [String: String] == transport)
+        XCTAssertEqual(content.categoryIdentifier, PushNotificationCategory.pushMessage)
+        XCTAssertEqual(content.badge, 3)
+        XCTAssertEqual(content.interruptionLevel, .passive)
+        XCTAssertEqual(content.relevanceScore, 0.25)
+        XCTAssertNil(content.sound)
+    }
+
     func testNoBodyFallbackUsesSharedLocalizedNewMessage() throws {
         let preview = try parse(
             """
@@ -687,7 +745,7 @@ final class PushExtensionRichContentTests: XCTestCase {
             range: didReceive.lowerBound..<source.endIndex
         ))
         let firstLocalizedContent = try XCTUnwrap(source.range(
-            of: "self.bestAttemptContent.body = localizedNewMessage",
+            of: "RichNotificationPresentationPolicy.pushFallbackContent(",
             range: didReceive.lowerBound..<source.endIndex
         ))
 

@@ -90,6 +90,12 @@
     {
       "path": "xabber/models/account/Account.swift",
       "sink": "error",
+      "value": "invalid-conversation-type",
+      "reason": "The send queue stores this diagnostic code in lastError when a replay has a mismatched conversation type. It is internal to the queue."
+    },
+    {
+      "path": "xabber/models/account/Account.swift",
+      "sink": "error",
       "value": "invalid-stanza",
       "reason": "Stable terminal send-queue diagnostic code persisted in lastError and written to logs; it is not presented as interface copy."
     },

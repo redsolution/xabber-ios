@@ -200,6 +200,7 @@ enum LastChatsFirstDatasetApplyOwnershipPolicy {
 enum LastChatsProjectionInvalidation: Hashable {
     case roster
     case resource
+    case mentionAvailability
     case vCard(String)
 }
 
@@ -1277,6 +1278,7 @@ enum LastChatMessagePreviewPolicy {
         let text: String
         let isItalic: Bool
         var stickerThumbnail: Data? = nil
+        var formatting: ChatListFormatting? = nil
     }
 
     /// A persisted freshness hint cannot replace content that is already
@@ -1303,7 +1305,8 @@ enum LastChatMessagePreviewPolicy {
                 return Preview(
                     text: synchronizedProjection.text,
                     isItalic: synchronizedProjection.isSystemMessage,
-                    stickerThumbnail: synchronizedProjection.stickerThumbnail
+                    stickerThumbnail: synchronizedProjection.stickerThumbnail,
+                    formatting: synchronizedProjection.formatting
                 )
             }
             return Preview(text: blankMessageText, isItalic: false)
@@ -1318,7 +1321,7 @@ enum LastChatMessagePreviewPolicy {
         if message.displayAs == .sticker,
            let sticker = visibleReferences.first(where: { $0.kind == .sticker }) {
             return Preview(
-                text: message.userVisibleBody.isEmpty ? message.displayedBody() : message.userVisibleBody,
+                text: message.previewBody.isEmpty ? message.displayedBody() : message.previewBody,
                 isItalic: false,
                 stickerThumbnail: ChatStickerWireCodec.inlineThumbnail(metadata: sticker.metadata)
             )
@@ -1337,11 +1340,12 @@ enum LastChatMessagePreviewPolicy {
             nonEmptyContactText(reference.url) ??
                 nonEmptyContactText(reference.metadata?["uri"])
         })
-        if let caption = LastChatAttachmentPreviewFormatter.normalizedCaption(
-            message.userVisibleBody,
-            fallbackURIs: fallbackURIs
-        ) {
-            return Preview(text: caption, isItalic: false)
+        let runs = visibleReferences.compactMap { ref -> ChatAttributedBodyReference? in
+            guard message.displayAs != .system, ref.kind == .markup || ref.kind == .quote else { return nil }
+            return ChatAttributedBodyReference(storageReference: ref, mentionColor: nil)
+        }
+        if let caption = ChatListFormatting.caption(message.previewBody, references: runs, fallbackURIs: fallbackURIs) {
+            return Preview(text: caption.text, isItalic: false, formatting: caption.formatting)
         }
 
         let attachmentKinds = visibleReferences.compactMap { reference in
@@ -1690,6 +1694,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let username: String
         let attributedUsername: NSAttributedString?
         let message: String
+        var formatting: ChatListFormatting? = nil
         let date: Date?
         let state: MessageStorageItem.MessageSendingState?
         let isMute: Bool
@@ -1727,6 +1732,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     && a.username == b.username
                     && attributedStringsEqual(a.attributedUsername, b.attributedUsername)
                     && a.message == b.message
+                    && a.formatting == b.formatting
                     && a.date == b.date
                     && a.state == b.state
                     && a.isMute == b.isMute
@@ -2198,12 +2204,12 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     let pinnedVoicePlayerView = AudioPlayerBarView(frame: .zero, appearance: .listBanner)
     let contactRequestBanner = LastChatsNotificationBannerView(identifier: "last-chats.contact-request")
     let groupInviteBanner = LastChatsNotificationBannerView(identifier: "last-chats.group-invite")
-    var pinnedBannerLeadingConstraint: NSLayoutConstraint?
-    var pinnedBannerTrailingConstraint: NSLayoutConstraint?
+    var notificationBannerWidthConstraint: NSLayoutConstraint?
     private(set) var notificationBannerItems: [Datasource] = []
     lazy var pinnedBannerStack: UIStackView = {
         let stack = UIStackView(arrangedSubviews: [pinnedVoicePlayerView, contactRequestBanner, groupInviteBanner])
         stack.axis = .vertical
+        stack.alignment = .center
         stack.spacing = LastChatsBannerStyle.spacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         return stack
@@ -3389,6 +3395,16 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
             let enabledOwners = Array(enabledAccounts.value)
             Observable
+                .collection(from: LastChatsStorageItem.peerToPeerGroups(in: realm, owners: enabledOwners))
+                .map { snapshots in Set(snapshots.map(\.primary)) }
+                .distinctUntilChanged()
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.mentionAvailability)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
                 .collection(from: realm.objects(AccountStorageItem.self).filter("jid IN %@", enabledOwners))
                 .map { accounts in
                     Dictionary(uniqueKeysWithValues: accounts.map { ($0.jid, $0.colorKey) })
@@ -3786,8 +3802,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             let top = safeArea.top + max(recentsSectionTop, pinnedBannerBottomGap(height: height))
             let insets = UIEdgeInsets(top: top, left: margins.left, bottom: 0, right: margins.right)
             frame = tableView.convert(tableView.bounds.inset(by: insets), to: tableView.superview)
-            pinnedBannerLeadingConstraint?.constant = frame.minX
-            pinnedBannerTrailingConstraint?.constant = frame.maxX - view.bounds.maxX
+            notificationBannerWidthConstraint?.constant = frame.width - view.bounds.width
             // The voice player stays live above the notification placeholders.
             let count = banners.filter { $0 === contactRequestBanner || $0 === groupInviteBanner }.count
             let stride = LastChatsBannerStyle.height + pinnedBannerStack.spacing
@@ -4131,12 +4146,13 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
 
     private static func rowFingerprint(chat: LastChatsStorageItem, message: MessageStorageItem?,
+        hasUnreadMention: Bool,
         projection: LastChatListSyncPreviewProjection?, resource: ResourceStorageItem?,
         devices: [SignalDeviceStorageItem], requiresVerification: Bool, context: String) -> Int {
         var h = Hasher()
         h.combine(context); h.combine(chat.primary); h.combine(chat.lastMessageId)
         h.combine(chat.messageDate); h.combine(chat.isSynced); h.combine(chat.isMuted)
-        h.combine(chat.unread); h.combine(chat.hasUnreadMention); h.combine(chat.draftMessage)
+        h.combine(chat.unread); h.combine(hasUnreadMention); h.combine(chat.draftMessage); h.combine(chat.draftFormatting)
         h.combine(chat.isPinned); h.combine(chat.pinnedPosition); h.combine(chat.hasErrorInChat)
         h.combine(chat.updateTS); h.combine(chat.isFreshNotEmptyEncryptedChat)
         h.combine(chat.conversationType_); h.combine(requiresVerification)
@@ -4156,6 +4172,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         h.combine(resource?.primary); h.combine(resource?.status_); h.combine(resource?.statusExt)
         h.combine(projection?.text); h.combine(projection?.isAttachment)
         h.combine(projection?.stickerThumbnail)
+        h.combine(projection?.formatting)
         h.combine(projection?.isSystemMessage); h.combine(projection?.groupchatNickname)
         h.combine(projection?.groupchatAuthorColorKey)
         devices.forEach { h.combine($0.primary); h.combine($0.state_); h.combine($0.isTrustedByCertificate) }
@@ -4668,6 +4685,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             let realmIdentity = realmConfiguration.inMemoryIdentifier ?? realmConfiguration.fileURL?.absoluteString ?? ""
             let rowContext = [String(describing: LocalizationRuntime.shared.context),
                 String(interfaceStyle.rawValue), String(enabledAccountCount), realmIdentity].joined(separator: "|")
+            let peerToPeerGroups: Set<String> = collectionItems.contains { $0.mentionId?.isNotEmpty == true }
+                ? Set(LastChatsStorageItem.peerToPeerGroups(in: realm, owners: collectionOwners).map(\.primary))
+                : []
             out.append(contentsOf: collectionItems.compactMap {
                 item in
                 let blankMessageText: String = "Start messaging here".localizeString(id: "chat_message_start_messaging", arguments: [])
@@ -4699,7 +4719,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     miniAppPrimaryKeys.contains([item.jid, item.owner].prp()) &&
                     !blockedPrimaryKeys.contains([item.jid, item.owner].prp())
                 let botMiniAppColorKey = hasBotMiniApp ? (accountColorKeys[item.owner] ?? "") : ""
+                let hasUnreadMention = item.hasUnreadMention(peerToPeerGroups: peerToPeerGroups)
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
+                    hasUnreadMention: hasUnreadMention,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
@@ -4711,7 +4733,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 self.syncLatencyWorkCounter.record(.rowBuild)
                 let date = item.messageDate == Date(timeIntervalSince1970: 0) ? nil : item.messageDate
                 
-                var message: String
+                var formatting: ChatListFormatting?
+                var message = "" { didSet { formatting = nil } }
                 var isAttachmentPreviewItalic: Bool = false
                 var stickerThumbnail: Data?
                 
@@ -4722,6 +4745,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         blankMessageText: blankMessageText
                     )
                     message = preview.text
+                    formatting = preview.formatting
                     isAttachmentPreviewItalic = preview.isItalic
                     stickerThumbnail = preview.stickerThumbnail
                     if presentationLastMessage?.isDeleted == true {
@@ -4745,7 +4769,11 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 
                 var isDraft: Bool = false
                 if let draft = item.draftMessage {
-                    message = draft
+                    if let formatting = ComposerDecorationDraft.decode(item.draftFormatting, body: draft) {
+                        message = ChatSpoilers.preview(draft, references: formatting.projected(onto: draft))
+                    } else {
+                        message = draft
+                    }
                     isDraft = true
                     isAttachmentPreviewItalic = false
                     stickerThumbnail = nil
@@ -4905,6 +4933,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     username: username,
                     attributedUsername: attributedUsername,
                     message: message,
+                    formatting: formatting,
                     date: date,
                     state: messageState,
                     isMute: item.isMuted,
@@ -4918,7 +4947,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     botMiniAppColorKey: botMiniAppColorKey,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,
-                    hasUnreadMention: item.hasUnreadMention,
+                    hasUnreadMention: hasUnreadMention,
                     color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: item.owner),
                     isDraft: isDraft,
                     hasAttachment: isAttachment,

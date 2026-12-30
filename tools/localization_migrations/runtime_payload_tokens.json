@@ -2,6 +2,12 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonReceiver.swift",
+      "sink": "persistMessage",
+      "value": "sentCarbon",
+      "reason": "Internal ingress discriminator for a sent XMPP carbon during message persistence."
+    },
+    {
       "path": "xabber-push-extension/NotificationService.swift",
       "sink": "body",
       "value": "body",
@@ -60,12 +66,6 @@
       "sink": "text",
       "value": "jabber:client",
       "reason": "XMPP XML element name or namespace used to copy forwarded message bodies verbatim."
-    },
-    {
-      "path": "xabber/xmpp/messages/message/MessageReferenceParser.swift",
-      "sink": "body",
-      "value": "&gt;",
-      "reason": "XML entity used when parsing escaped message-body content."
     }
   ]
 }

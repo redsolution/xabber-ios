@@ -114,6 +114,40 @@ open class ModernContainerView: UIView {
     }
 }
 
+/// The bubble is a solid silhouette. Drawing the same paths directly avoids
+/// compositing a rectangular view through a separate mask for every message.
+final class ChatBubbleSurface: UIView {
+    override class var layerClass: AnyClass { CAShapeLayer.self }
+    private var body: CAShapeLayer { layer as! CAShapeLayer }
+    private let tip = CAShapeLayer()
+    private var color: UIColor?
+
+    override var backgroundColor: UIColor? {
+        get { color }
+        set {
+            guard color != newValue else { return }
+            color = newValue
+            // A translucent body and tip overlap. Apply opacity to their union
+            // once, so the join does not acquire a darker patch.
+            let fill = (newValue ?? .clear).cgColor
+            body.fillColor = fill.copy(alpha: 1)
+            tip.fillColor = body.fillColor
+            layer.allowsGroupOpacity = true
+            alpha = fill.alpha
+        }
+    }
+
+    func setShape(bodyPath: CGPath?, tipPath: CGPath?) {
+        body.path = bodyPath
+        tip.path = tipPath
+        if tipPath == nil {
+            tip.removeFromSuperlayer()
+        } else if tip.superlayer !== body {
+            body.addSublayer(tip)
+        }
+    }
+}
+
 open class ModernMessageContainerView: UIView {
     private struct BackgroundSignature: Equatable {
         let size: CGSize
@@ -127,8 +161,6 @@ open class ModernMessageContainerView: UIView {
         let topCorner: Bool
     }
     
-    private let bubbleMaskLayer = CAShapeLayer()
-    private let bubbleTailMaskLayer = CAShapeLayer()
     private var lastBackgroundSignature: BackgroundSignature?
     
     var radius1: CGFloat = 16
@@ -146,9 +178,10 @@ open class ModernMessageContainerView: UIView {
         }
     }
     
-    internal let bubble: UIView = {
-        let view = UIView(frame: .zero)
-        
+    internal let bubble: ChatBubbleSurface = {
+        let view = ChatBubbleSurface(frame: .zero)
+        view.isOpaque = false
+        view.clipsToBounds = true
         return view
     }()
     
@@ -173,22 +206,13 @@ open class ModernMessageContainerView: UIView {
     
     func setupBackground() {
         guard bounds.width > 0, bounds.height > 0 else {
-            bubble.layer.mask = nil
-            bubble.layer.masksToBounds = false
+            bubble.setShape(bodyPath: nil, tipPath: nil)
             lastBackgroundSignature = nil
             return
         }
-        let palette: AppearancePalette
-        if let appearancePaletteOverride {
-            palette = appearancePaletteOverride
-        } else {
-            let document = AppearanceSettingsStore()?.load()
-                ?? AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
-            palette = AppearanceResolver.resolve(
-                document: document,
-                traitStyle: traitCollection.userInterfaceStyle
-            ).palette
-        }
+        // A visible bubble can be laid out several times per frame. Use the
+        // live document already loaded by the coordinator, including trait changes.
+        let palette = appearancePaletteOverride ?? AppearanceCoordinator.shared.snapshot(for: traitCollection).palette
         bubble.backgroundColor = side == .left
             ? palette.incomingBubble.uiColor
             : palette.outgoingBubble.uiColor
@@ -203,7 +227,7 @@ open class ModernMessageContainerView: UIView {
             sideIsLeft: side == .left,
             topCorner: topCorner
         )
-        if signature == lastBackgroundSignature, bubble.layer.mask === bubbleMaskLayer {
+        if signature == lastBackgroundSignature {
             return
         }
         
@@ -211,29 +235,7 @@ open class ModernMessageContainerView: UIView {
         let geometry = ChatBubbleShape(bounds: bounds, radius1: radius1, radius2: radius2,
                                        radius3: radius3, radius4: radius4, paddingr: paddingr,
                                        side: side, topCorner: topCorner)
-        let path = geometry.drawPath()
-        bubbleMaskLayer.fillColor = UIColor.black.cgColor
-        bubbleMaskLayer.strokeColor = UIColor.white.cgColor
-        bubbleMaskLayer.path = path.cgPath
-        bubbleMaskLayer.lineWidth = 0.0
-        
-        let tailPath: CGPath? = geometry.drawTail(name: self.tail)
-        
-        if let tailPath = tailPath {
-            bubbleTailMaskLayer.fillColor = UIColor.black.cgColor
-            bubbleTailMaskLayer.strokeColor = UIColor.white.cgColor
-            bubbleTailMaskLayer.path = tailPath
-            bubbleTailMaskLayer.lineWidth = 0.0
-            if bubbleTailMaskLayer.superlayer !== bubbleMaskLayer {
-                bubbleMaskLayer.addSublayer(bubbleTailMaskLayer)
-            }
-        } else {
-            bubbleTailMaskLayer.removeFromSuperlayer()
-        }
-        if self.bubble.layer.mask !== bubbleMaskLayer {
-            self.bubble.layer.mask = bubbleMaskLayer
-        }
-        self.bubble.layer.masksToBounds = true
+        bubble.setShape(bodyPath: geometry.drawPath().cgPath, tipPath: geometry.drawTail(name: tail))
         bubble.transform = geometry.transform
         transform = .identity
         lastBackgroundSignature = signature

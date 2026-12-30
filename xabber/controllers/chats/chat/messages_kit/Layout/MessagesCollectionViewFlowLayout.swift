@@ -34,6 +34,7 @@ enum ChatWidthTransitionInvalidationCommitMode: String, Equatable {
 enum ChatCollectionUpdateTargetContentOffset: Equatable {
     case bottom
     case message(IndexPath)
+    case archiveAnchor(IndexPath, CGFloat)
 }
 
 #if DEBUG || CHAT_PERFORMANCE_LAB
@@ -157,9 +158,10 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
     
     override init() {
         super.init()
-        self.sectionFootersPinToVisibleBounds = true
-//        self.sectionHeadersPinToVisibleBounds = true
-//        sectionInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        // Dates and unread markers are rows. Keep the zero supplementary
+        // sizes on the layout instead of querying UIKit delegates per row.
+        headerReferenceSize = .zero
+        footerReferenceSize = .zero
 
         NotificationCenter.default.addObserver(self, selector: #selector(MessagesCollectionViewFlowLayout.handleOrientationChange(_:)), name: UIDevice.orientationDidChangeNotification, object: nil)
     }
@@ -264,6 +266,11 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
             self.stagedCollectionUpdateTargetContentOffset = nil
             let targetMaxY: CGFloat
             switch stagedCollectionUpdateTargetContentOffset {
+            case .archiveAnchor(let path, let viewportY):
+                guard let attributes = layoutAttributesForItem(at: path) else { return defaultTarget }
+                let inset = messagesCollectionView.adjustedContentInset
+                let maxY = collectionViewContentSize.height - messagesCollectionView.bounds.height + inset.bottom
+                return CGPoint(x: defaultTarget.x, y: max(-inset.top, min(maxY, attributes.frame.minY - viewportY)))
             case .bottom:
                 targetMaxY = collectionViewContentSize.height
             case .message(let indexPath):
@@ -603,18 +610,73 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
         invalidateLayout()
     }
 
+    private var archiveBatchSizes: [CGSize]?
+
+    func withArchiveBatchSizes(_ sizes: [CGSize]?, perform: (_ activate: @escaping () -> Void) -> Void) {
+        let previous = archiveBatchSizes
+        defer { archiveBatchSizes = previous }
+        perform { self.archiveBatchSizes = sizes }
+    }
+
+    func archiveBatchSize(at path: IndexPath) -> CGSize? {
+        guard failedCovers.isEmpty, path.item == 0,
+              let sizes = archiveBatchSizes, sizes.indices.contains(path.section) else { return nil }
+        return sizes[path.section]
+    }
+
     func sizeForItem(at indexPath: IndexPath) -> CGSize {
+        if let size = archiveBatchSize(at: indexPath) { return size }
         let message = messagesDataSource.messageForItem(at: indexPath, in: messagesCollectionView)
         return readyLayout(for: message).cellSize
     }
 
     func sizeForMessage(_ message: MessageType) -> CGSize {
-        cache.layout(forPrimary: message.primary)?.cellSize ?? .zero
+        guard let layout = cache.layout(forPrimary: message.primary) else { return .zero }
+        return previewLayout(layout, for: message).cellSize
     }
 
     private func readyLayout(for message: MessageType) -> ChatMessageLayout {
-        cache.layout(forPrimary: message.primary)
-            ?? ChatMessageLayout.fallback(for: message, width: itemWidth)
+        guard let layout = cache.layout(forPrimary: message.primary) else {
+            return ChatMessageLayout.fallback(for: message, width: itemWidth)
+        }
+        return previewLayout(layout, for: message)
+    }
+
+    // Local to this conversation view. A new image or reopening the chat can retry.
+    private struct FailedCover: Hashable {
+        let primary: String
+        let url: URL
+        let image: URL
+    }
+    private var failedCovers = Set<FailedCover>()
+
+    func hasFailedCover(primary: String, card: ChatLinkPreview) -> Bool {
+        guard let image = card.image else { return false }
+        return failedCovers.contains(FailedCover(primary: primary, url: card.url, image: image))
+    }
+
+    func previewImageFailed(primary: String, card: ChatLinkPreview) {
+        guard let image = card.image,
+              failedCovers.insert(FailedCover(primary: primary, url: card.url, image: image)).inserted,
+              collectionView != nil else { return }
+        let context = UICollectionViewFlowLayoutInvalidationContext()
+        context.invalidateFlowLayoutDelegateMetrics = true
+        context.invalidateFlowLayoutAttributes = true
+        invalidateLayout(with: context)
+    }
+
+    func previewLayout(_ original: ChatMessageLayout, for message: MessageType) -> ChatMessageLayout {
+        guard !failedCovers.isEmpty, !original.linkPreviewFallbacks.isEmpty else { return original }
+        var layout = original
+        for (index, fallback) in original.linkPreviewFallbacks {
+            guard message.linkPreviews.indices.contains(index),
+                  hasFailedCover(primary: message.primary, card: message.linkPreviews[index]) else { continue }
+            let delta = fallback.height - layout.linkPreviewLayouts[index].height
+            layout.linkPreviewLayouts[index] = fallback
+            layout.messageContainerSize.height += delta
+            layout.cellSize.height += delta
+        }
+        return layout
     }
     
     public final func invalidateLastMessageCachedSize(primary: String?) {

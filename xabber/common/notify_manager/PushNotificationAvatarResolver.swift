@@ -27,6 +27,8 @@ final class PushNotificationAvatarResolver {
 
     static func live(
         owner: String,
+        snapshots: PushNotificationAvatarStore = .shared,
+        metadataSuite: String = CredentialsManager.uniqueAccessGroup(),
         diagnostics: ((String) -> Void)? = nil
     ) -> PushNotificationAvatarResolver {
         let routing = PrivacyProxyPushRouting.live
@@ -44,21 +46,21 @@ final class PushNotificationAvatarResolver {
             diagnostics: diagnostics
         )
         return PushNotificationAvatarResolver(
-            cachedData: { PushNotificationAvatarStore.shared.imageData(for: $0) },
+            cachedData: { snapshots.imageData(for: $0) },
             savedURL: { identity in
                 guard identity.scope == .contact,
-                      !PushNotificationAvatarStore.shared.isOwnerMarkedDeleted(identity.owner) else { return nil }
+                      !snapshots.isOwnerMarkedDeleted(identity.owner) else { return nil }
                 return CommonContactsMetadataManager.shared.getItem(
                     owner: identity.owner,
-                    jid: identity.entityJid
+                    jid: identity.entityJid, suite: metadataSuite
                 ).avatarUrl
             },
             fallbackURLs: { identity in
                 guard identity.scope == .contact,
-                      !PushNotificationAvatarStore.shared.isOwnerMarkedDeleted(identity.owner) else { return [] }
+                      !snapshots.isOwnerMarkedDeleted(identity.owner) else { return [] }
                 return [CommonContactsMetadataManager.shared.getItem(
                     owner: identity.owner,
-                    jid: identity.entityJid
+                    jid: identity.entityJid, suite: metadataSuite
                 ).avatarOriginalUrl].compactMap { $0 }
             },
             download: { source in

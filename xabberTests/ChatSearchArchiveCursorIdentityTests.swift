@@ -84,6 +84,73 @@ final class ChatSearchArchiveCursorIdentityTests: XCTestCase {
         XCTAssertEqual(ChatLoadedMessageNavigationPolicy.index(in: rows, for: request), 0)
     }
 
+    private func mentionRequest(stanza: String?) -> ChatOpenMessageRequest {
+        ChatOpenMessageRequest(chatJid: peer, owner: owner, conversationType: .group,
+            anchor: .init(messagePrimary: "stale", archivedId: stanza, messageId: "shared-origin",
+                          authorId: "author", bodyFingerprint: nil, sourceDate: nil),
+            highlight: true, markReadOnVisible: true, source: .mentionNotification)
+    }
+
+    func testMentionRequiresUniqueStanzaDespiteStalePrimaryAndSharedOrigin() {
+        let request = mentionRequest(stanza: "exact")
+        let stale = row(primary: "stale", archivedId: "other", messageId: "shared-origin")
+        let exact = row(primary: "exact-row", archivedId: "exact")
+        XCTAssertNil(ChatLoadedMessageNavigationPolicy.index(in: [stale], for: request))
+        XCTAssertEqual(ChatLoadedMessageNavigationPolicy.index(in: [stale, exact], for: request), 1)
+        XCTAssertNil(ChatLoadedMessageNavigationPolicy.index(in: [stale, exact, exact], for: request))
+    }
+
+    func testMentionWithoutStanzaRequiresUnambiguousOriginAndConsistentAuthor() {
+        let request = mentionRequest(stanza: nil)
+        var target = row(primary: "target", messageId: "shared-origin")
+        target.groupchatAuthorId = "other"
+        XCTAssertNil(ChatLoadedMessageNavigationPolicy.index(in: [target], for: request))
+        target.groupchatAuthorId = "author"
+        XCTAssertEqual(ChatLoadedMessageNavigationPolicy.index(in: [target], for: request), 0)
+        XCTAssertNil(ChatLoadedMessageNavigationPolicy.index(in: [target, target], for: request))
+        target.owner = "other@example.com"
+        XCTAssertNil(ChatLoadedMessageNavigationPolicy.index(in: [target], for: request))
+    }
+
+    func testPositionedMentionLookupSurvivesSuspensionAndRejectsLateChatResults() throws {
+        let request = mentionRequest(stanza: "exact")
+        let controller = ChatViewController()
+        controller.owner = owner
+        controller.jid = peer
+        controller.conversationType = .group
+        let coordinator = controller.readVisiblePresentationCoordinator
+        let presentation = coordinator.presentationID
+        let screen = ChatReadVisiblePresentationSnapshot(
+            isApplicationActive: true, isWindowAttached: true, isWindowSceneForegroundActive: true,
+            isKeyWindow: true, isTopNavigationDestination: true, isVisibleSplitSecondary: false,
+            hasCoveringPresentation: false, isTransitionActive: false
+        )
+        defer { controller.visibleUnreadMentionReconciliationWorkItem?.cancel() }
+        func deliver() {
+            controller.applyPositionedMentionLookup(["n"], for: request,
+                positionedPrimary: "m", presentationID: presentation)
+        }
+
+        coordinator.recordPresentationReceipt()
+        XCTAssertTrue(coordinator.suspendForApplicationBackground())
+        deliver()
+        XCTAssertEqual(coordinator.pendingCandidateCount, 1)
+        XCTAssertNil(coordinator.takeFlush(snapshot: screen, visibleMessagePrimaries: ["m"]))
+        XCTAssertTrue(coordinator.resumeAfterApplicationForeground(snapshot: screen))
+        XCTAssertNil(coordinator.takeFlush(snapshot: screen, visibleMessagePrimaries: ["other"]))
+        let flush = try XCTUnwrap(coordinator.takeFlush(snapshot: screen, visibleMessagePrimaries: ["m"]))
+        XCTAssertEqual(flush.notificationPrimaries, ["n"])
+
+        coordinator.invalidatePresentation()
+        coordinator.recordPresentationReceipt()
+        deliver()
+        XCTAssertEqual(coordinator.pendingCandidateCount, 0)
+        controller.jid = "elsewhere@example.com"
+        controller.applyPositionedMentionLookup(["n"], for: request,
+            positionedPrimary: "m", presentationID: coordinator.presentationID)
+        XCTAssertEqual(coordinator.pendingCandidateCount, 0)
+    }
+
     func testRequestRetainsDurableCanonicalForkPrimaryWhenExactScopeAndCursorMatch() throws {
         let (_, fork) = try persistCollision()
         let request = try XCTUnwrap(controllerWithResult(fork).makeSearchResultOpenMessageRequest(at: 0))

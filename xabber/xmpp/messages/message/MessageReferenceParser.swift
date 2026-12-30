@@ -107,6 +107,196 @@ enum GroupSystemMessageSource: Equatable {
     case mam
 }
 
+enum MessageReferenceDialect {
+    case native
+    case web
+}
+
+/// Boundaries in plain scalars, the native escaped scalar form, and Web escaped UTF-16.
+struct MessageBodyCoordinates {
+    let scalars: [Unicode.Scalar]
+    private let native: [Int]
+    private let web: [Int]
+    private let utf16: [Int]
+
+    init(_ string: String) {
+        scalars = Array(string.unicodeScalars)
+        var native = [0], web = [0]
+        var scalarOffset = 0, utf16Offset = 0
+        for scalar in scalars {
+            let width: Int
+            switch scalar {
+            case "&": width = 5
+            case "<", ">": width = 4
+            case "\"", "'": width = 6
+            default: width = 1
+            }
+            scalarOffset += width
+            utf16Offset += width + (scalar.value > 0xFFFF ? 1 : 0)
+            native.append(scalarOffset)
+            web.append(utf16Offset)
+        }
+        self.native = native
+        self.web = web
+        self.utf16 = native.indices.map { $0 + web[$0] - native[$0] }
+    }
+
+    /// A matching file fallback is stronger evidence than the sending resource, especially
+    /// after a scheduled packet has already been converted to native offsets.
+    func dialect(for references: [DDXMLElement]) -> MessageReferenceDialect? {
+        var nativeMatches = 0, webMatches = 0
+        for ref in references where ref.attributeStringValue(forName: "type") == "mutable" {
+            guard let file = referenceChild(ref, named: "file-sharing", xmlns: "https://xabber.com/protocol/files"),
+                  let uri = fileSharingPayload(file)?.uri else { continue }
+            for dialect in [MessageReferenceDialect.native, .web] {
+                guard let range = range(of: ref, as: dialect), text(in: range) == uri else { continue }
+                if dialect == .native { nativeMatches += 1 } else { webMatches += 1 }
+            }
+        }
+        if nativeMatches != webMatches { return nativeMatches > webMatches ? .native : .web }
+        // This is a presentation hint, never a source of identity or permissions.
+        guard let parent = references.first?.parent as? DDXMLElement,
+              let from = parent.attributeStringValue(forName: "from"),
+              let resource = XMPPJID(string: from)?.resource,
+              resource.hasPrefix("xabber-web."), resource.utf8.count == 27,
+              resource.suffix(16).allSatisfy({ $0.isHexDigit }) else { return nil }
+        return .web
+    }
+
+    func displayRange(_ range: Range<Int>) -> Range<Int> {
+        utf16[range.lowerBound]..<utf16[range.upperBound]
+    }
+
+    func scalars(forDisplay range: Range<Int>) -> Range<Int>? {
+        guard let start = Self.find(range.lowerBound, in: utf16),
+              let end = Self.find(range.upperBound, in: utf16) else { return nil }
+        return start..<end
+    }
+
+    func range(of reference: DDXMLElement, as dialect: MessageReferenceDialect) -> Range<Int>? {
+        let offsets = dialect == .native ? native : web
+        guard let begin = reference.attributeStringValue(forName: "begin").flatMap(Int.init),
+              let end = reference.attributeStringValue(forName: "end").flatMap(Int.init),
+              let lower = Self.find(begin, in: offsets), let upper = Self.find(end, in: offsets),
+              lower <= upper else { return nil }
+        return lower..<upper
+    }
+
+    func wire(_ range: Range<Int>, as dialect: MessageReferenceDialect) -> Range<Int> {
+        let offsets = dialect == .native ? native : web
+        return offsets[range.lowerBound]..<offsets[range.upperBound]
+    }
+
+    func text(in range: Range<Int>) -> String {
+        String(String.UnicodeScalarView(scalars[range]))
+    }
+
+    private static func find(_ value: Int, in offsets: [Int]) -> Int? {
+        var lower = 0, upper = offsets.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if offsets[middle] < value { lower = middle + 1 } else { upper = middle }
+        }
+        return lower < offsets.count && offsets[lower] == value ? lower : nil
+    }
+}
+
+struct MessageTextEdit {
+    private struct Change {
+        let old: Range<Int>
+        let new: Range<Int>
+    }
+
+    let old: [Unicode.Scalar]
+    let new: [Unicode.Scalar]
+    let prefix: Int
+    let suffix: Int
+    private let changes: [Change]
+
+    init(old: String, new: String) {
+        self.old = Array(old.unicodeScalars)
+        self.new = Array(new.unicodeScalars)
+        prefix = zip(self.old, self.new).prefix { $0 == $1 }.count
+        suffix = zip(self.old.dropFirst(prefix).reversed(), self.new.dropFirst(prefix).reversed())
+            .prefix { $0 == $1 }.count
+        changes = Self.changedSpans(
+            self.old[prefix..<(self.old.count - suffix)],
+            self.new[prefix..<(self.new.count - suffix)]
+        )
+    }
+
+    func map(_ range: Range<Int>, exact: Bool) -> Range<Int>? {
+        guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= old.count else { return nil }
+        if range.upperBound <= prefix { return range }
+        let delta = new.count - old.count
+        if range.lowerBound >= old.count - suffix {
+            return (range.lowerBound + delta)..<(range.upperBound + delta)
+        }
+        let begin = mappedBoundary(range.lowerBound, isEnd: false)
+        let end = mappedBoundary(range.upperBound, isEnd: true)
+        guard begin < end else { return nil }
+        let mapped = begin..<end
+        // A changed link or mention label may no longer identify the original target.
+        return !exact || old[range].elementsEqual(new[mapped]) ? mapped : nil
+    }
+
+    private func mappedBoundary(_ index: Int, isEnd: Bool) -> Int {
+        var displacement = 0
+        for change in changes {
+            if index < change.old.lowerBound { break }
+            if index <= change.old.upperBound {
+                if change.old.isEmpty {
+                    return isEnd ? change.new.lowerBound : change.new.upperBound
+                }
+                let distance = (index - change.old.lowerBound) * change.new.count / change.old.count
+                return change.new.lowerBound + distance
+            }
+            displacement = change.new.upperBound - change.old.upperBound
+        }
+        return index + displacement
+    }
+
+    private static func changedSpans(
+        _ old: ArraySlice<Unicode.Scalar>,
+        _ new: ArraySlice<Unicode.Scalar>
+    ) -> [Change] {
+        guard !old.isEmpty || !new.isEmpty else { return [] }
+        // Typical edits diff only the interior after equal prefix/suffix.
+        // Bound work when a very large body is replaced in one edit.
+        guard old.count <= 2048, new.count <= 2048 else {
+            return [Change(old: old.startIndex..<old.endIndex, new: new.startIndex..<new.endIndex)]
+        }
+        let diff = new.difference(from: old)
+        func offset(_ change: CollectionDifference<Unicode.Scalar>.Change) -> Int {
+            switch change {
+            case .insert(let offset, _, _), .remove(let offset, _, _): return offset
+            }
+        }
+        let removed = Set(diff.removals.map(offset)), inserted = Set(diff.insertions.map(offset))
+        var x = 0, y = 0, startX = 0, startY = 0
+        var changes: [Change] = []
+        func recordGap() {
+            if x != startX || y != startY {
+                changes.append(Change(old: (old.startIndex + startX)..<(old.startIndex + x),
+                                      new: (new.startIndex + startY)..<(new.startIndex + y)))
+            }
+        }
+        while x < old.count && y < new.count {
+            if removed.contains(x) { x += 1; continue }
+            if inserted.contains(y) { y += 1; continue }
+            recordGap()
+            x += 1
+            y += 1
+            startX = x
+            startY = y
+        }
+        x = old.count
+        y = new.count
+        recordGap()
+        return changes
+    }
+}
+
 private struct MessageReferenceWireRange: Equatable {
     let begin: Int
     let end: Int
@@ -528,10 +718,17 @@ private func inlineForwardPayload(
 private struct MessageReferenceAdmission {
     let reference: DDXMLElement
     let index: Int
-    let kind: String?
+    var kind: String?
+    var permittedFields: [String: String]?
     let range: MessageReferenceWireRange?
     let removesBody: Bool
     let forwardPayload: InlineForwardPayload?
+    var ambiguousSpoiler = false
+
+    var decorationRange: NSRange? {
+        guard !ambiguousSpoiler, let range, ["markup", "mention", "quote"].contains(kind ?? "") else { return nil }
+        return NSRange(location: range.begin, length: range.end - range.begin)
+    }
 }
 
 /// Rich materialization and fallback removal share the same admission policy.
@@ -543,7 +740,9 @@ private func admittedMessageReferences(
     forwardDepth: Int = 0
 ) -> [MessageReferenceAdmission] {
     var admitted: [MessageReferenceAdmission] = []
-    var transformedRanges: [MessageReferenceWireRange] = []
+    let coordinates = !references.isEmpty && (escapedBody.contains("&") || escapedBody.utf16.count != escapedBody.unicodeScalars.count)
+        ? MessageBodyCoordinates(escapedBody.xmlEscaping(reverse: true)) : nil
+    let dialect = coordinates?.dialect(for: references)
     for (index, reference) in references.enumerated() {
         guard SCEReceivePolicy.matches(reference, name: "reference", namespace: referencesXMLNS) else {
             continue
@@ -553,7 +752,44 @@ private func admittedMessageReferences(
         guard kind != nil || anonymous else { continue }
         if kind == "forward", forwardDepth >= inlineForwardMaximumDepth { continue }
 
-        let range = messageReferenceWireRange(reference, in: escapedBody)
+        var range = messageReferenceWireRange(reference, in: escapedBody)
+        if let coordinates, referenceHasAnyWireRangeAttribute(reference),
+           dialect == .web || ["ogp", "markup", "mention", "quote"].contains(kind ?? "") {
+            let native = coordinates.range(of: reference, as: .native)
+            let alternative = coordinates.range(of: reference, as: .web)
+            if dialect == nil, let native, let alternative, native != alternative, kind == "markup",
+               referenceChild(reference, named: "spoiler", xmlns: markupXMLNS)?.childCount == 0 {
+                // Both coordinate systems are plausible. Conceal their union without
+                // attaching a link or other semantic action to the expanded range.
+                let union = min(native.lowerBound, alternative.lowerBound)..<max(native.upperBound, alternative.upperBound)
+                let wire = coordinates.wire(union, as: .native)
+                admitted.append(MessageReferenceAdmission(
+                    reference: reference, index: index, kind: kind,
+                    range: MessageReferenceWireRange(begin: wire.lowerBound, end: wire.upperBound),
+                    removesBody: false, forwardPayload: nil, ambiguousSpoiler: true
+                ))
+                continue
+            }
+            if dialect == nil, let native, let alternative, native != alternative,
+               referenceChild(reference, named: "link", xmlns: markupXMLNS) != nil,
+               kind == "markup" {
+                // Both labels are possible. Do not silently attach a URL to the wrong one.
+                continue
+            }
+            let selected: Range<Int>?
+            switch dialect {
+            case .web: selected = alternative
+            case .native: selected = native
+            case nil where kind == "ogp":
+                let url = referenceChild(reference, named: "ogp", xmlns: ogpXMLNS)?.attributeStringValue(forName: "url")
+                selected = [native, alternative].compactMap { $0 }.first { coordinates.text(in: $0) == url }
+                    ?? native ?? alternative
+            case nil: selected = native ?? alternative
+            }
+            guard let selected else { continue }
+            let wire = coordinates.wire(selected, as: .native)
+            range = MessageReferenceWireRange(begin: wire.lowerBound, end: wire.upperBound)
+        }
         if kind == "sticker" {
             // Sticker decoration selects the image itself. Web versions emit
             // UTF-16 bounds or a 0..0 placeholder for the emoji fallback.
@@ -571,12 +807,7 @@ private func admittedMessageReferences(
            reference.attributeStringValue(forName: "type") != "mutable" { continue }
 
         let removesBody = anonymous || ["media", "voice", "forward", "geoloc", "contact"].contains(kind ?? "")
-        if let range, removesBody || kind == "quote" {
-            guard !transformedRanges.contains(where: {
-                range.begin < $0.end && $0.begin < range.end
-            }) else { continue }
-            transformedRanges.append(range)
-        }
+        if let range, range.begin == range.end, ["markup", "mention", "quote"].contains(kind ?? "") { continue }
         admitted.append(MessageReferenceAdmission(
             reference: reference,
             index: index,
@@ -586,7 +817,38 @@ private func admittedMessageReferences(
             forwardPayload: kind == "forward" ? inlineForwardPayload(from: reference) : nil
         ))
     }
-    return admitted
+    // Resolve decorations before removing quote prefixes or computing display offsets.
+    var decorations: [Int: [String: String]] = [:]
+    let runs = admitted.compactMap { item -> (NSRange, [String: String])? in
+        guard let range = item.decorationRange else { return nil }
+        var fields = MessageMarkup.fields(for: directElementChildren(of: item.reference))
+        if item.kind == "quote" { fields["quote"] = "1" }
+        decorations[item.index] = fields
+        return MessageMarkup.isSource(fields) ? (range, fields) : nil
+    }
+    let scope = MessageMarkup.SourceScope(runs)
+    var transformedRanges: [MessageReferenceWireRange] = []
+    return admitted.compactMap { item in
+        guard let range = item.range else { return item }
+        var result = item
+        if let bounds = item.decorationRange, let fields = decorations[item.index],
+           let permitted = scope.permitted(fields, in: bounds) {
+            guard !permitted.isEmpty else { return nil }
+            result.permittedFields = permitted
+            result.kind = permitted["quote"] == nil ? "markup" : "quote"
+        }
+        if result.removesBody || result.kind == "quote" {
+            if transformedRanges.contains(where: { range.begin < $0.end && $0.begin < range.end }) {
+                // A duplicate quote cannot strip another prefix or remove a sibling mask.
+                guard result.kind == "quote", decorations[item.index]?["spoiler"] != nil else { return nil }
+                result.kind = "markup"
+                result.permittedFields = ["spoiler": "1"]
+                return result
+            }
+            transformedRanges.append(range)
+        }
+        return result
+    }
 }
 
 private func keyboardAdmissionIsUnambiguous(_ admission: MessageReferenceAdmission,
@@ -603,6 +865,17 @@ private func keyboardAdmissionIsUnambiguous(_ admission: MessageReferenceAdmissi
 /// independently choosing the first forwarded child of an arbitrary reference.
 /// Indices address the qualified direct-reference array, excluding foreign
 /// namespaces. KissXML can create different wrappers for the same XML node.
+/// Scheduled messages must project exactly the same quote and source intervals as live messages.
+func messageContentProjection(in message: XMPPMessage) -> [Int: (isQuote: Bool, isSource: Bool)] {
+    let admissions = admittedMessageReferences(
+        SCEReceivePolicy.children(of: message, named: "reference", xmlns: referencesXMLNS),
+        in: referenceMessageBody(message).xmlEscaping(reverse: false)
+    )
+    return Dictionary(uniqueKeysWithValues: admissions.map {
+        ($0.index, ($0.kind == "quote", MessageMarkup.isSource($0.permittedFields ?? [:])))
+    })
+}
+
 func admittedMessageContentReferenceIndices(in message: XMPPMessage, depth: Int = 0) -> Set<Int> {
     Set(admittedMessageReferences(
         SCEReceivePolicy.children(of: message, named: "reference", xmlns: referencesXMLNS),
@@ -665,7 +938,13 @@ private func displayBody(
         if admission.removesBody {
             body.removeSubrange(range)
         } else {
-            body = body.replacingOccurrences(of: "&gt;", with: "", options: [], range: range)
+            // Only a line prefix belongs to the quote. Preserve comparisons and nested markers.
+            let beginsLine = range.lowerBound == body.startIndex || body.unicodeScalars[
+                body.unicodeScalars.index(before: range.lowerBound)] == "\n"
+            let fragment = String(body[range])
+            let stripped = fragment.replacingOccurrences(
+                of: beginsLine ? "(?m)^&gt; ?" : "(?<=\\n)&gt; ?", with: "", options: .regularExpression)
+            body.replaceSubrange(range, with: stripped)
         }
     }
     return body.xmlEscaping(reverse: true)
@@ -722,8 +1001,123 @@ func parseInlineMessages(
     }
 }
 
+/// Keep the original leaves for forwarding. Derived fields avoid reparsing XML during layout.
+enum MessageMarkup {
+    static let structural = ["pre", "markdown", "monospace", "heading", "li", "spoiler"]
+
+    static func isSource(_ fields: [String: String]) -> Bool {
+        fields["pre"] != nil || fields["markdown"] != nil
+    }
+
+    /// Shared by wire admission and rendering of older stored messages.
+    struct SourceScope {
+        private var blocks: [(range: NSRange, name: String)] = []
+
+        init(_ runs: [(NSRange, [String: String])]) {
+            // Markdown wins over pre. For malformed overlapping blocks of one
+            // kind prefer the widest, breaking ties by position, never XML order.
+            var occupied = IndexSet()
+            for name in ["markdown", "pre"] {
+                var candidates: [NSRange] = runs.compactMap { $0.1[name] == nil ? nil : $0.0 }
+                candidates.sort {
+                    $0.length == $1.length ? $0.location < $1.location : $0.length > $1.length
+                }
+                for range in candidates {
+                    let bounds = range.location..<NSMaxRange(range)
+                    guard !occupied.intersects(integersIn: bounds) else { continue }
+                    occupied.insert(integersIn: bounds)
+                    blocks.append((range, name))
+                }
+            }
+        }
+
+        /// nil leaves all decorations intact. An empty result rejects the run.
+        func permitted(_ fields: [String: String], in range: NSRange) -> [String: String]? {
+            var result: [String: String]?
+            var container = true
+            for block in blocks where NSIntersectionRange(range, block.range).length > 0 {
+                if result == nil { result = fields.filter { $0.key == "spoiler" } }
+                if range == block.range { result?[block.name] = fields[block.name] }
+                if NSIntersectionRange(range, block.range) != block.range ||
+                    (range == block.range && block.name == "markdown") {
+                    container = false
+                }
+            }
+            if result != nil && container {
+                for key in ["quote", "heading", "li", "listType"] { result?[key] = fields[key] }
+            }
+            return result
+        }
+    }
+
+    private static func language(_ leaf: DDXMLElement) -> String {
+        let value = ["lang", "language"].compactMap {
+            leaf.attributeStringValue(forName: $0)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty } ?? ""
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+#._-")
+        return value.utf8.count <= 32 && value.unicodeScalars.allSatisfy(allowed.contains) ? value : ""
+    }
+
+    static func fields(for leaves: [DDXMLElement]) -> [String: String] {
+        var fields: [String: String] = [:]
+        for leaf in leaves {
+            guard let name = leaf.localName, structural.contains(name),
+                  SCEReceivePolicy.matches(leaf, name: name, namespace: markupXMLNS),
+                  leaf.childCount == 0 else { continue }
+            switch name {
+            case "heading", "li":
+                let level = Int(leaf.attributeStringValue(forName: "level") ?? "") ?? 0
+                if name == "heading" {
+                    fields[name] = (1...6).contains(level) ? String(level) : "3"
+                } else {
+                    fields[name] = (1...8).contains(level) ? String(level) : "1"
+                    fields["listType"] = leaf.attributeStringValue(forName: "type") == "ordered" ? "ordered" : "bullet"
+                }
+            case "pre":
+                fields[name] = language(leaf)
+            default:
+                fields[name] = "1"
+            }
+        }
+        return fields
+    }
+
+    static func fields(in metadata: [String: Any]?) -> [String: String] {
+        let cached = metadata?["structure"] as? [String: String] ?? [:]
+        // Earlier caches omitted markdown/monospace and clamped levels differently.
+        guard metadata?["structureVersion"] as? Int != 2,
+              let xml = metadata?["markupLeaves"] as? [String] else { return cached }
+        return fields(for: xml.compactMap { try? DDXMLElement(xmlString: $0) })
+    }
+
+    static func outgoingLeaf(_ xml: String) -> DDXMLElement? {
+        guard let child = try? DDXMLElement(xmlString: xml), child.childCount == 0,
+              child.uri == markupXMLNS else { return nil }
+        let normalized = fields(for: [child])
+        if let lang = normalized["pre"] {
+            child.removeAttribute(forName: "language")
+            child.removeAttribute(forName: "lang")
+            if !lang.isEmpty { child.addAttribute(withName: "lang", stringValue: lang) }
+        }
+        for (attribute, value) in [("level", normalized["heading"] ?? normalized["li"]), ("type", normalized["listType"])] {
+            if let value, child.attributeStringValue(forName: attribute) != nil {
+                child.removeAttribute(forName: attribute)
+                child.addAttribute(withName: attribute, stringValue: value)
+            }
+        }
+        return child
+    }
+}
+
+private let ogpXMLNS = "https://xabber.com/protocol/ogp"
+
 func getReferenceType(_ ref: DDXMLElement) -> String? {
     guard SCEReceivePolicy.matches(ref, name: "reference", namespace: referencesXMLNS) else { return nil }
+    if referenceChild(ref, named: "ogp", xmlns: ogpXMLNS) != nil {
+        guard ref.attributeStringValue(forName: "type") == "mutable",
+              directElementChildren(of: ref).count == 1 else { return nil }
+        return "ogp"
+    }
     if BotKeyboardParser.parse(reference: ref) != nil { return "keyboard" }
     // A reference carrying forwarding and another payload cannot be given
     // separate media/forward interpretations by different consumers.
@@ -765,6 +1159,51 @@ func getReferenceType(_ ref: DDXMLElement) -> String? {
     return nil
 }
 
+/// Resolve list-only decorations using the same admitted wire ranges and prefix
+/// transformations as parseReferences, without materializing a message or attachments.
+func chatListDisplayBody(_ body: String, references: [DDXMLElement], includeMentions: Bool = false) -> (text: String, runs: [ChatAttributedBodyReference]) {
+    guard !references.isEmpty else { return (body, []) }
+    let escaped = body.xmlEscaping(reverse: false)
+    let admissions = admittedMessageReferences(references, in: escaped)
+    let displayed = displayBody(from: escaped, admissions: admissions)
+    var safe = displayed
+    if let masked = PushNotificationArchiveParser.spoilerPreview(body: body, references: references) {
+        // Ambiguous or mutable ranges produce a localized placeholder. Never derive text from it.
+        guard masked.contains("█"), masked.utf16.count == body.utf16.count else { return (masked, []) }
+        safe = masked
+        if displayed != body {
+            // Remove legacy prefixes only when the parser made this exact transformation.
+            func stripMarkers(_ value: String) -> String {
+                value.replacingOccurrences(of: "(?m)^> ?", with: "", options: .regularExpression)
+            }
+            guard stripMarkers(body) == displayed else { return (masked, []) }
+            safe = stripMarkers(masked)
+            guard safe.utf16.count == displayed.utf16.count else { return (masked, []) }
+        }
+    }
+    var offsets: [Int: Int] = [:]
+    func offset(_ index: Int) -> Int {
+        if let cached = offsets[index] { return cached }
+        let value = displayBody(from: escaped, admissions: admissions, through: index).utf16.count
+        offsets[index] = value
+        return value
+    }
+    let runs = admissions.compactMap { item -> ChatAttributedBodyReference? in
+        guard item.decorationRange != nil, let range = item.range else { return nil }
+        if includeMentions, item.kind == "mention" {
+            return .mention(begin: offset(range.begin), end: offset(range.end), destination: nil)
+        }
+        let quote = item.kind == "quote"
+        let styles = item.permittedFields == nil ? ["bold", "italic"].filter {
+            referenceChild(item.reference, named: $0, xmlns: markupXMLNS)?.childCount == 0
+        } : []
+        guard quote || !styles.isEmpty else { return nil }
+        return .markup(begin: offset(range.begin), end: offset(range.end), styles: styles,
+                       structure: quote ? ["quote": "1"] : [:])
+    }
+    return (safe, runs)
+}
+
 func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner: String, echo: Bool = false, forwardDepth: Int = 0, sourceDate: Date? = nil) -> [MessageReferenceStorageItem] {
     var out: [MessageReferenceStorageItem] = []
     let escapingBody = referenceMessageBody(message).xmlEscaping(reverse: false)
@@ -775,16 +1214,16 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
     let admissions = admittedMessageReferences(references, in: escapingBody, forwardDepth: forwardDepth)
     let parsedDisplayBody = displayBody(from: escapingBody, admissions: admissions)
 
+    lazy var previewLinks = ChatLinkPreview.links(in: parsedDisplayBody)
+
     func displayOffset(for wireOffset: Int) -> Int? {
         guard escapingBody.prefixThroughUnicodeScalars(wireOffset) != nil else { return nil }
         return displayBody(from: escapingBody, admissions: admissions, through: wireOffset).utf16.count
     }
     
-    func parse(_ admission: MessageReferenceAdmission) -> MessageReferenceStorageItem? {
+    func parse(_ admission: MessageReferenceAdmission, as overrideKind: String? = nil) -> MessageReferenceStorageItem? {
         let ref = admission.reference
-        guard let kind = admission.kind else {
-                return nil
-            }
+        guard let kind = overrideKind ?? admission.kind else { return nil }
         let wireRange = admission.range
         let begin = wireRange.flatMap { displayOffset(for: $0.begin) } ?? 0
         let end = wireRange.flatMap { displayOffset(for: $0.end) } ?? 0
@@ -800,6 +1239,28 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         if let messageDate { reference.sentDate = messageDate }
         var metadata: [String: Any] = [:]
         switch reference.kind {
+            case .ogp:
+                guard let wireRange, let payload = referenceChild(ref, named: "ogp", xmlns: ogpXMLNS),
+                      let url = payload.attributeStringValue(forName: "url") else { return nil }
+                metadata["url"] = url
+                for field in directElementChildren(of: payload) {
+                    guard SCEReceivePolicy.matches(field, name: "meta", namespace: ogpXMLNS),
+                          let key = field.attributeStringValue(forName: "property"),
+                          ChatLinkPreview.fields.contains(key),
+                          metadata[key] == nil, let value = field.attributeStringValue(forName: "content"),
+                          value.utf8.count <= 4096 else { continue }
+                    metadata[key] = value
+                }
+                guard let preview = ChatLinkPreview(metadata: metadata),
+                      let matches = previewLinks[preview.url.absoluteString] else { return nil }
+                // Web may emit a placeholder instead of offsets. Never guess between repeated links.
+                if wireRange.begin == 0 && wireRange.end == 0 {
+                    guard matches.count == 1, let match = matches.first else { return nil }
+                    reference.begin = match.location
+                    reference.end = NSMaxRange(match)
+                } else {
+                    guard matches.contains(where: { $0.location == begin && NSMaxRange($0) == end }) else { return nil }
+                }
             case .keyboard:
                 guard forwardDepth == 0,
                       message.attributeStringValue(forName: "type") == "chat",
@@ -877,7 +1338,11 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                 metadata["name"] = referenceChild(file, named: "name")?.stringValue ?? ""
                 metadata["height"] = referenceChild(file, named: "height")?.stringValueAsNSInteger() ?? 0
                 metadata["width"] = referenceChild(file, named: "width")?.stringValueAsNSInteger() ?? 0
-                metadata["size"] = isEncrypted ? protectedFileSize(in: file) : (referenceChild(file, named: "size")?.stringValueAsNSInteger() ?? 0)
+                if isEncrypted {
+                    metadata["size"] = protectedFileSize(in: file)
+                } else if let size = childText(file, name: "size").flatMap(Int.init), size >= 0 {
+                    metadata["size"] = size
+                }
                 metadata["desc"] = referenceChild(file, named: "desc")?.stringValue ?? ""
                 metadata["duration"] = referenceChild(file, named: "duration")?.stringValueAsNSInteger() ?? 0
                 if isEncrypted {
@@ -1018,17 +1483,36 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                 reference.url = "xmpp:\(contactJID)"
                 reference.isUploaded = true
             case .markup:
-                var styles: [String] = []
-                if referenceChild(ref, named: "bold", xmlns: markupXMLNS) != nil { styles.append("bold") }
-                if referenceChild(ref, named: "underline", xmlns: markupXMLNS) != nil { styles.append("underline") }
-                if referenceChild(ref, named: "strike", xmlns: markupXMLNS) != nil { styles.append("strike") }
-                if referenceChild(ref, named: "italic", xmlns: markupXMLNS) != nil { styles.append("italic") }
-                if let uri = referenceChild(ref, named: "link", xmlns: markupXMLNS)?.stringValue {
-                    styles.append("uri")
-                    metadata["uri"] = uri
-                    reference.url = uri
+                if admission.ambiguousSpoiler {
+                    metadata["structure"] = ["spoiler": "1"]
+                    metadata["markupLeaves"] = [DDXMLElement(name: "spoiler", xmlns: markupXMLNS).xmlString]
+                    break
                 }
-                if styles.isNotEmpty {
+                var styles: [String] = []
+                if admission.permittedFields == nil {
+                    styles = ["bold", "underline", "strike", "italic"].filter {
+                        referenceChild(ref, named: $0, xmlns: markupXMLNS)?.childCount == 0
+                    }
+                    if admission.kind != "mention", let uri = referenceChild(ref, named: "link", xmlns: markupXMLNS)?.stringValue,
+                       !uri.hasPrefix("xmpp:"), !uri.isEmpty {
+                        styles.append("uri")
+                        metadata["uri"] = uri
+                        reference.url = uri
+                    }
+                }
+                // Keep inert markup leaves even when this version has no renderer for them.
+                let extra = directElementChildren(of: ref).filter { child in
+                    guard let name = child.localName, !["bold", "italic", "underline", "strike", "link", "mention", "quote"].contains(name),
+                          SCEReceivePolicy.matches(child, name: name, namespace: markupXMLNS),
+                          child.childCount == 0 else { return false }
+                    return admission.permittedFields.map { $0[name] != nil } ?? true
+                }
+                if !extra.isEmpty {
+                    metadata["structureVersion"] = 2
+                    metadata["markupLeaves"] = extra.map { $0.xmlString }
+                    metadata["structure"] = MessageMarkup.fields(for: extra)
+                }
+                if styles.isNotEmpty || !extra.isEmpty {
                     metadata["styles"] = styles
                 } else {
                     return nil
@@ -1082,7 +1566,14 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         out = [reference]
     }
 
-    out.append(contentsOf: admissions.compactMap { parse($0) })
+    for admission in admissions {
+        if let parsed = parse(admission) { out.append(parsed) }
+        // One XML reference can carry a semantic action and several visual leaves.
+        if admission.kind == "quote", admission.permittedFields == nil,
+           let mention = parse(admission, as: "mention") { out.append(mention) }
+        if admission.kind == "mention" || admission.kind == "quote",
+           let markup = parse(admission, as: "markup") { out.append(markup) }
+    }
     return out
 }
 

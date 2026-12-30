@@ -396,7 +396,7 @@ struct ChatSkeletonRow {
             let item = sample[i]
             let outgoing = item.author == 0
             let incomingGroup = group && !outgoing
-            let avatar: CGFloat = incomingGroup ? 32 : 0
+            let avatar: CGFloat = incomingGroup ? ChatMessageBubbleGeometry.avatarSize.width : 0
             // The archive groups only incoming messages from the same participant in a room.
             let separate = group && outgoing
             let last = separate || i == 0 || sample[i - 1].author != item.author
@@ -407,7 +407,7 @@ struct ChatSkeletonRow {
                 : line * CGFloat(item.lines) + 20 + (incomingGroup && first ? line : 0)
             rows.append(Self(kind: .bubble, height: rowHeight,
                 containerSize: CGSize(width: width, height: rowHeight),
-                margin: UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4),
+                margin: UIEdgeInsets(top: 4, left: incomingGroup ? ChatMessageBubbleGeometry.avatarInset : 4, bottom: 4, right: 4),
                 side: outgoing ? .right : .left, tail: (top ? first : last) ? config.messageStyle : "no_tail",
                 radius: config.cornerRadius, image: image, avatarWidth: avatar,
                 showsAvatar: incomingGroup && last,

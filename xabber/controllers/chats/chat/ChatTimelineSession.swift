@@ -62,12 +62,14 @@ protocol ChatTimelineStoreObservation: AnyObject {
     var activeWorkCount: Int { get }
 
     func replaceResidentItems(_ items: [MessageStorageItem])
+    func requestUnreadMetadataRefresh()
     func authorizesResidentMutation(generation: UInt64) -> Bool
     func invalidate()
 }
 
 extension ChatTimelineStoreObservation {
     var activeWorkCount: Int { 0 }
+    func requestUnreadMetadataRefresh() {}
 
     func authorizesResidentMutation(generation: UInt64) -> Bool { false }
 }
@@ -241,6 +243,7 @@ struct ChatTimelineUnreadMetadata: Equatable {
 
     let unreadCount: Int
     let mentions: [ChatUnreadMentionItem]
+    let totalUnreadMentionCount: Int
     let candidateCount: Int
     let latestUnreadMentionArchivedId: String?
 
@@ -248,10 +251,12 @@ struct ChatTimelineUnreadMetadata: Equatable {
         unreadCount: Int,
         mentions: [ChatUnreadMentionItem],
         candidateCount: Int,
-        latestUnreadMentionArchivedId: String? = nil
+        latestUnreadMentionArchivedId: String? = nil,
+        totalUnreadMentionCount: Int? = nil
     ) {
         self.unreadCount = unreadCount
         self.mentions = mentions
+        self.totalUnreadMentionCount = max(mentions.count, totalUnreadMentionCount ?? 0)
         self.candidateCount = candidateCount
         self.latestUnreadMentionArchivedId =
             RegularChatArchiveSyncStateStorageItem.normalizedArchiveId(
@@ -279,7 +284,7 @@ enum ChatTimelineUnreadMentionMetadataTransitionPolicy {
         guard previous != current else {
             return .unchanged
         }
-        guard let previous else {
+        guard let previous, metadata.totalUnreadMentionCount == metadata.mentions.count else {
             return .resample
         }
 
@@ -453,6 +458,7 @@ struct ChatTimelineSessionSnapshot {
     let authoritativeEmptyLiveTailAuthority:
         ChatTimelineAuthoritativeEmptyLiveTailAuthority?
     let provisionalLocalOutgoingPrimaryIDs: Set<String>
+    let sentCarbonPrimaryIDs: Set<String>
     let provisionalLiveIncomingPrimaryIDs: Set<String>
 
     var provisionalPresentationPrimaryIDs: Set<String> {
@@ -474,6 +480,7 @@ struct ChatTimelineSessionSnapshot {
         authoritativeEmptyLiveTailAuthority:
             ChatTimelineAuthoritativeEmptyLiveTailAuthority? = nil,
         provisionalLocalOutgoingPrimaryIDs: Set<String> = [],
+        sentCarbonPrimaryIDs: Set<String> = [],
         provisionalLiveIncomingPrimaryIDs: Set<String> = []
     ) {
         self.generation = generation
@@ -491,6 +498,7 @@ struct ChatTimelineSessionSnapshot {
             authoritativeEmptyLiveTailAuthority
         self.provisionalLocalOutgoingPrimaryIDs =
             provisionalLocalOutgoingPrimaryIDs
+        self.sentCarbonPrimaryIDs = sentCarbonPrimaryIDs
         self.provisionalLiveIncomingPrimaryIDs = provisionalLiveIncomingPrimaryIDs
     }
 
@@ -544,6 +552,7 @@ enum ChatTimelineVerifiedBoundaryPreparationResult {
 }
 
 final class ChatTimelinePreparedVerifiedBoundaryPage {
+    let residentIndex: ChatTimelineResidentIndex?
     fileprivate let sessionID: UUID
     fileprivate let baseGeneration: UInt64
     fileprivate let direction: ChatHistoryPageDirection
@@ -566,6 +575,11 @@ final class ChatTimelinePreparedVerifiedBoundaryPage {
         self.direction = direction
         self.verifiedScope = verifiedScope
         self.outcome = outcome
+        if case .local(let candidate) = outcome {
+            residentIndex = ChatTimelineResidentIndex(items: candidate.items)
+        } else {
+            residentIndex = nil
+        }
     }
 
     fileprivate func consume() -> Bool {
@@ -633,6 +647,7 @@ final class ChatTimelinePreparedVerifiedWindow {
     fileprivate let scope: ChatTimelineVerifiedScope
     fileprivate let direction: ChatHistoryPageDirection?
     fileprivate let candidate: ChatTimelineSnapshot
+    let residentIndex: ChatTimelineResidentIndex
 
     private let lock = NSLock()
     private var consumed = false
@@ -651,6 +666,7 @@ final class ChatTimelinePreparedVerifiedWindow {
         self.scope = scope
         self.direction = direction
         self.candidate = candidate
+        self.residentIndex = ChatTimelineResidentIndex(items: candidate.items)
     }
 
     fileprivate var isAvailable: Bool {
@@ -780,6 +796,8 @@ final class ChatTimelineSession {
     /// Typed optimistic rows live outside the verified virtual-engine state.
     /// They are presented and observed, but never become archive boundaries.
     private var provisionalPresentationPrimaryIDs = Set<String>()
+    /// Remote sends follow the reader like incoming arrivals, without forcing a scroll.
+    private var sentCarbonPrimaryIDs = Set<String>()
     private var storedAuthoritativeEmptyLiveTailAuthority:
         ChatTimelineAuthoritativeEmptyLiveTailAuthority?
 
@@ -1061,7 +1079,8 @@ final class ChatTimelineSession {
                 readBoundary: base.readBoundary,
                 unreadMetadata: base.unreadMetadata,
                 retentionDirection: prepared.direction,
-                verifiedScopeMutation: .replace(prepared.scope)
+                verifiedScopeMutation: .replace(prepared.scope),
+                preparedIndex: prepared.residentIndex
             )
         }
     }
@@ -1276,6 +1295,7 @@ final class ChatTimelineSession {
                 authoritativeEmptyLiveTailAuthority:
                     current.authoritativeEmptyLiveTailAuthority,
                 provisionalLocalOutgoingPrimaryIDs: current.provisionalLocalOutgoingPrimaryIDs,
+                sentCarbonPrimaryIDs: current.sentCarbonPrimaryIDs,
                 provisionalLiveIncomingPrimaryIDs: current.provisionalLiveIncomingPrimaryIDs
             )
         }
@@ -1396,6 +1416,11 @@ final class ChatTimelineSession {
             }
 
             let base = snapshot
+            if case .sentCarbon(let generation) = admission.source {
+                guard base.state.isResidentAtLiveTail,
+                      generation == (scope?.connectionGeneration ??
+                        storedAuthoritativeEmptyLiveTailAuthority?.connectionGeneration) else { return nil }
+            }
             if base.item(primary: item.primary) != nil {
                 return base
             }
@@ -1442,6 +1467,9 @@ final class ChatTimelineSession {
             guard bounded.contains(where: { $0.primary == item.primary }) else {
                 provisionalPresentationPrimaryIDs.remove(item.primary)
                 return nil
+            }
+            if case .sentCarbon = admission.source {
+                sentCarbonPrimaryIDs.insert(item.primary)
             }
             let presentationState = stateByReplacingResidentItems(
                 merged.verifiedItems,
@@ -1548,6 +1576,19 @@ final class ChatTimelineSession {
             guard base.generation == prepared.baseGeneration,
                   verifiedScope == prepared.verifiedScope else {
                 return .invalidProof
+            }
+            // The preparation already attached provisional rows and bounded
+            // this exact window under the same proof and base generation.
+            if case .local(let candidate) = prepared.outcome, let index = prepared.residentIndex {
+                return .local(publish(
+                    items: candidate.items,
+                    state: candidate.state,
+                    anchorRestore: candidate.anchorRestore,
+                    readBoundary: base.readBoundary,
+                    unreadMetadata: base.unreadMetadata,
+                    retentionDirection: prepared.direction,
+                    preparedIndex: index
+                ))
             }
             return commitEngineBoundaryOutcome(
                 prepared.outcome,
@@ -1750,7 +1791,7 @@ final class ChatTimelineSession {
             scope: scope
         )
         return ChatTimelineSnapshot(
-            items: merged.items,
+            items: merged.items.map(Self.frozen),
             state: stateByReplacingResidentItems(
                 merged.verifiedItems,
                 in: candidate.state,
@@ -1864,7 +1905,7 @@ final class ChatTimelineSession {
             hardLimit: base.residentHardLimit
         )
         return .local(ChatTimelineSnapshot(
-            items: merged.items,
+            items: merged.items.map(Self.frozen),
             state: stateByReplacingResidentItems(
                 merged.verifiedItems,
                 in: candidate.state,
@@ -2053,19 +2094,17 @@ final class ChatTimelineSession {
         }
     }
 
+    func requestUnreadMetadataRefresh() {
+        lock.withLock { observation }?.requestUnreadMetadataRefresh()
+    }
+
     @discardableResult
     func refreshUnreadMetadata() -> ChatTimelineSessionSnapshot {
         operationLock.withLock {
             let base = snapshot
             let hardLimit = base.residentHardLimit
             let metadata = store.unreadMetadata(limit: hardLimit)
-            let boundedMetadata = ChatTimelineUnreadMetadata(
-                unreadCount: max(0, metadata.unreadCount),
-                mentions: Array(metadata.mentions.prefix(hardLimit)),
-                candidateCount: min(max(0, metadata.candidateCount), hardLimit),
-                latestUnreadMentionArchivedId:
-                    metadata.latestUnreadMentionArchivedId
-            )
+            let boundedMetadata = boundedUnreadMetadata(metadata, hardLimit: hardLimit)
             return publish(
                 items: base.items,
                 state: base.state,
@@ -2120,10 +2159,10 @@ final class ChatTimelineSession {
         residentChangeSet: ChatIncrementalResidentChangeSet? = nil,
         retentionDirection: ChatHistoryPageDirection? = nil,
         verifiedScopeMutation: ChatTimelineVerifiedScopeMutation = .unchanged,
-        snapshotCause: ChatTimelineSessionSnapshotCause? = nil
+        snapshotCause: ChatTimelineSessionSnapshotCause? = nil,
+        preparedIndex: ChatTimelineResidentIndex? = nil
     ) -> ChatTimelineSessionSnapshot {
         let hardLimit = ChatBoundedTimelineWindowPolicy.hardLimit(pageSize: pageSize)
-        let immutableItems = items.map(Self.frozen)
         let orderingScope: ChatTimelineVerifiedScope?
         switch verifiedScopeMutation {
         case .unchanged: orderingScope = verifiedScope
@@ -2141,7 +2180,11 @@ final class ChatTimelineSession {
                 scopedReadBoundary = nil
             }
         }
-        let ordered = orderedPresentationItems(immutableItems, scope: orderingScope)
+        // Verified windows and key-preserving edits already carry frozen
+        // items and the exact index for their verified order.
+        let ordered = preparedIndex == nil
+            ? orderedPresentationItems(items.map(Self.frozen), scope: orderingScope)
+            : items
         let boundedItems: [MessageStorageItem]
         if ordered.count > hardLimit {
             switch retentionDirection {
@@ -2164,12 +2207,15 @@ final class ChatTimelineSession {
 
         let result: (ChatTimelineSessionSnapshot, SnapshotHandler?) = lock.withLock {
             let previous = storedSnapshot
-            provisionalPresentationPrimaryIDs.formIntersection(
-                Set(boundedItems.map(\.primary))
-            )
-            provisionalPresentationPrimaryIDs.subtract(
-                Set(boundedState.residentPrimaryKeys)
-            )
+            if !provisionalPresentationPrimaryIDs.isEmpty {
+                provisionalPresentationPrimaryIDs.formIntersection(
+                    Set(boundedItems.map(\.primary))
+                )
+                provisionalPresentationPrimaryIDs.subtract(
+                    Set(boundedState.residentPrimaryKeys)
+                )
+            }
+            sentCarbonPrimaryIDs.formIntersection(provisionalPresentationPrimaryIDs)
             let next = ChatTimelineSessionSnapshot(
                 generation: previous.generation &+ 1,
                 cause: snapshotCause ?? (
@@ -2179,17 +2225,20 @@ final class ChatTimelineSession {
                 state: boundedState,
                 anchorRestore: anchorRestore,
                 pageSize: pageSize,
-                residentIndex: ChatTimelineResidentIndex(items: boundedItems),
+                residentIndex: boundedItems.count == ordered.count
+                    ? (preparedIndex ?? ChatTimelineResidentIndex(items: boundedItems))
+                    : ChatTimelineResidentIndex(items: boundedItems),
                 readBoundary: scopedReadBoundary,
                 unreadMetadata: unreadMetadata,
                 residentHardLimit: hardLimit,
                 residentChangeSet: residentChangeSet,
                 authoritativeEmptyLiveTailAuthority:
                     storedAuthoritativeEmptyLiveTailAuthority,
-                provisionalLocalOutgoingPrimaryIDs: Set(boundedItems.lazy.filter {
+                provisionalLocalOutgoingPrimaryIDs: provisionalPresentationPrimaryIDs.isEmpty ? [] : Set(boundedItems.lazy.filter {
                     $0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
                 }.map(\.primary)),
-                provisionalLiveIncomingPrimaryIDs: Set(boundedItems.lazy.filter {
+                sentCarbonPrimaryIDs: sentCarbonPrimaryIDs,
+                provisionalLiveIncomingPrimaryIDs: provisionalPresentationPrimaryIDs.isEmpty ? [] : Set(boundedItems.lazy.filter {
                     !$0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
                 }.map(\.primary))
             )
@@ -2202,8 +2251,10 @@ final class ChatTimelineSession {
             }
             return (next, storedSnapshotHandler)
         }
-        let installedObservation = lock.withLock { observation }
-        installedObservation?.replaceResidentItems(result.0.items)
+        if preparedIndex == nil || residentChangeSet == nil {
+            let installedObservation = lock.withLock { observation }
+            installedObservation?.replaceResidentItems(result.0.items)
+        }
         result.1?(result.0)
         return result.0
     }
@@ -2348,6 +2399,7 @@ final class ChatTimelineSession {
             return ChatTimelineOrdering.deduplicatedChronological(items)
         }
         let verified = scope.ordered(items)
+        guard !provisionalPresentationPrimaryIDs.isEmpty else { return verified }
         let verifiedIdentityKeys = Set(verified.flatMap { ChatTimelineMessageIdentity.keys(for: $0) })
         let provisional = orderedProvisionalPresentationItems(items.filter {
             provisionalPresentationPrimaryIDs.contains($0.primary) &&
@@ -2508,7 +2560,9 @@ final class ChatTimelineSession {
                 currentItems: base.items,
                 mutations: authorizedBatch.mutations,
                 isResidentAtLiveTail: base.state.isResidentAtLiveTail,
-                hardLimit: base.residentHardLimit
+                hardLimit: base.residentHardLimit,
+                verifiedIndex: verifiedScope != nil && provisionalPresentationPrimaryIDs.isEmpty
+                    ? base.residentIndex : nil
             )
             let unreadMetadata: ChatTimelineUnreadMetadata
             if let preparedUnreadMetadata {
@@ -2524,11 +2578,12 @@ final class ChatTimelineSession {
             }
             return publish(
                 items: result.items,
-                state: stateByReplacingResidentItems(result.items, in: base.state),
+                state: result.reusedVerifiedOrder ? base.state : stateByReplacingResidentItems(result.items, in: base.state),
                 anchorRestore: base.anchorRestore,
                 readBoundary: base.readBoundary,
                 unreadMetadata: unreadMetadata,
-                residentChangeSet: result.changeSet
+                residentChangeSet: result.changeSet,
+                preparedIndex: result.reusedVerifiedOrder ? base.residentIndex : nil
             )
         }
     }
@@ -2623,7 +2678,8 @@ final class ChatTimelineSession {
             mentions: Array(metadata.mentions.prefix(hardLimit)),
             candidateCount: min(max(0, metadata.candidateCount), hardLimit),
             latestUnreadMentionArchivedId:
-                metadata.latestUnreadMentionArchivedId
+                metadata.latestUnreadMentionArchivedId,
+            totalUnreadMentionCount: metadata.totalUnreadMentionCount
         )
     }
 
@@ -2809,6 +2865,16 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
     }
 
 
+    fileprivate static func unreadGroupMentions(owner: String, jid: String, in realm: Realm) -> Results<NotificationStorageItem> {
+        realm.objects(NotificationStorageItem.self)
+            .filter(
+                "owner == %@ AND category_ == %@ AND isRead == false AND (associatedJid == %@ OR associatedJid == nil) AND shouldShow == true",
+                owner, XMPPNotificationsManager.Category.mention.rawValue, jid
+            )
+            .sorted(by: [SortDescriptor(keyPath: "date", ascending: true),
+                         SortDescriptor(keyPath: "primary", ascending: true)])
+    }
+
     private func readUnreadMetadata(
         limit: Int,
         realm suppliedRealm: Realm? = nil,
@@ -2855,22 +2921,27 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
                 limit,
                 ArchivePageSizing.initial
             )
-            let notifications = Array(
-                realm.objects(NotificationStorageItem.self)
-                    .filter(
-                        "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@",
-                        owner,
-                        XMPPNotificationsManager.Category.mention.rawValue,
-                        jid
-                    )
-                    .sorted(byKeyPath: "date", ascending: true)
-                    .prefix(boundedLimit)
-            )
             let currentMemberId = MentionNotificationSync.currentGroupMemberId(
-                owner: owner,
-                groupchatJid: jid,
-                in: realm
+                owner: owner, groupchatJid: jid, in: realm
             )
+            let rows = Self.unreadGroupMentions(owner: owner, jid: jid, in: realm)
+            // Walk only unread XEN rows, releasing each batch before reading the
+            // next. Keep IDs for the exact count, but hydrate one window only.
+            var seen = Set<ChatUnreadMentionIndexPolicy.Identity>()
+            var notifications: [NotificationStorageItem] = []
+            let rowCount = rows.count
+            for offset in stride(from: 0, to: rowCount, by: boundedLimit) {
+                autoreleasepool {
+                    for index in offset..<min(rowCount, offset + boundedLimit) {
+                        let row = rows[index]
+                        guard let target = MentionNotificationSync.unreadTarget(
+                            row, group: jid, currentMemberID: currentMemberId
+                        ), seen.insert(.init(archivedID: target.stanzaID, messageID: target.originID)).inserted
+                        else { continue }
+                        if notifications.count < boundedLimit { notifications.append(row) }
+                    }
+                }
+            }
             let provider = makeProvider(
                 realm: realm,
                 recordsDiagnostics: recordsDiagnostics,
@@ -2893,9 +2964,9 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
             return ChatTimelineUnreadMetadata(
                 unreadCount: unreadCount,
                 mentions: mentions,
-                candidateCount: notifications.count,
-                latestUnreadMentionArchivedId:
-                    latestUnreadMentionArchivedId
+                candidateCount: min(rowCount, boundedLimit),
+                latestUnreadMentionArchivedId: latestUnreadMentionArchivedId,
+                totalUnreadMentionCount: seen.count
             )
         } catch {
             DDLogDebug("RealmChatTimelineSessionStore.unreadMetadata: \(error.localizedDescription)")
@@ -3183,6 +3254,8 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
     // serial queue, so GCD thread hopping cannot violate Realm isolation.
     private var queueRealm: Realm?
     private var lastChatsToken: NotificationToken?
+    private var mentionsToken: NotificationToken?
+    private var needsMentionSample = false
     private var residentToken: NotificationToken?
     private var lastChatsRegistrationIdentity =
         ChatTimelineStoreObservationRegistrationIdentity(
@@ -3266,11 +3339,11 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
 
     func replaceResidentItems(_ items: [MessageStorageItem]) {
         let frozen = items.map(Self.frozen)
-        let keys = Array(Set(frozen.map(\.primary))).sorted()
+        let keys = Set(frozen.map(\.primary))
         let request: (generation: UInt64, previousPendingIdentifier: String?)? =
             lock.withLock {
                 guard !invalidated else { return nil }
-                let currentKeys = Array(Set(requestedResidentItems.map(\.primary))).sorted()
+                let currentKeys = Set(requestedResidentItems.map(\.primary))
                 guard currentKeys != keys else { return nil }
                 requestedResidentItems = frozen
                 let previousGeneration = requestedResidentGeneration
@@ -3298,6 +3371,7 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
         let cancellation = lock.withLock { () -> (
             workCount: Int,
             lastToken: NotificationToken?,
+            unreadToken: NotificationToken?,
             lastIdentity: ChatTimelineStoreObservationRegistrationIdentity,
             residentToken: NotificationToken?,
             residentIdentity: ChatTimelineStoreObservationRegistrationIdentity?,
@@ -3310,12 +3384,14 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
             let cancellation = (
                 count,
                 lastChatsToken,
+                mentionsToken,
                 lastChatsRegistrationIdentity,
                 residentToken,
                 residentRegistrationIdentity,
                 queueRealm
             )
             lastChatsToken = nil
+            mentionsToken = nil
             residentToken = nil
             queueRealm = nil
             return cancellation
@@ -3326,6 +3402,7 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
         }
         let hooks = testHooks
         observationQueue.async {
+            cancellation.unreadToken?.invalidate()
             if let lastToken = cancellation.lastToken {
                 lastToken.invalidate()
                 hooks.didCancel?(cancellation.lastIdentity)
@@ -3364,6 +3441,7 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
                 return
             }
             installLastChatsObservation(realm: realm)
+            if conversationType == .group { installMentionObservation(realm: realm) }
             installResidentObservation(
                 generation: lock.withLock { requestedResidentGeneration },
                 realm: realm
@@ -3374,6 +3452,44 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
             )
         }
         finishActiveWork("activation")
+    }
+
+    // Reading a row outside the window need not change either the ordinary
+    // unread total or the last-chat hint. Observe the actual XEN selection.
+    private func installMentionObservation(realm: Realm) {
+        let work = "mentions-initial"
+        guard startActiveWork(work) else { return }
+        let rows = RealmChatTimelineSessionStore.unreadGroupMentions(owner: owner, jid: jid, in: realm)
+        let token = rows.observe(on: observationQueue) { [weak self] change in
+            guard let self, !self.isInvalidated else { return }
+            defer { self.finishActiveWork(work) }
+            switch change {
+            case .initial(let initial):
+                guard !initial.isEmpty || self.lastObservedUnreadMetadata.totalUnreadMentionCount > 0 else { return }
+            case .update:
+                break
+            case .error(let error):
+                DDLogDebug("RealmChatTimelineStoreObservation.mentions: \(error.localizedDescription)")
+                return
+            }
+            self.scheduleMentionSample()
+        }
+        let installed = lock.withLock {
+            guard !invalidated else { return false }
+            mentionsToken = token
+            return true
+        }
+        if !installed { token.invalidate() }
+    }
+
+    func requestUnreadMetadataRefresh() {
+        observationQueue.async { [weak self] in self?.scheduleMentionSample() }
+    }
+
+    private func scheduleMentionSample() {
+        guard !isInvalidated else { return }
+        needsMentionSample = true
+        scheduleMutationFlush()
     }
 
     private func installLastChatsObservation(realm: Realm) {
@@ -3522,6 +3638,10 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
         to currentArchivedId: String?,
         realm: Realm
     ) {
+        if conversationType == .group {
+            if previousArchivedId != currentArchivedId { scheduleMentionSample() }
+            return
+        }
         switch ChatTimelineUnreadMentionMetadataTransitionPolicy.resolve(
             metadata: lastObservedUnreadMetadata,
             previousArchivedId: previousArchivedId,
@@ -3871,6 +3991,14 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
                 enqueuedMutationCount: enqueuedMutationCount,
                 residentGenerationByRevision: residentGenerationByRevision
             )
+            if self.needsMentionSample, let realm = self.lock.withLock({ self.queueRealm }) {
+                self.needsMentionSample = false
+                let current = self.observedUnreadMetadata(realm, self.initialBaseline.unreadMetadataLimit)
+                if current != self.lastObservedUnreadMetadata {
+                    self.lastObservedUnreadMetadata = current
+                    self.pendingUnreadMetadata = current
+                }
+            }
             let unreadMetadata = self.pendingUnreadMetadata
             self.pendingUnreadMetadata = nil
             DispatchQueue.main.async { [weak self] in

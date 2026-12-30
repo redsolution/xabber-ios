@@ -5,6 +5,138 @@ import XCTest
 @testable import xabber
 
 final class OMEMO2AccountDeletionBehaviorTests: XCTestCase {
+    func testAccountCredentialRemovalDeletesOnlyKnownKeysForExactOwner() throws {
+        try XCTSkipUnless(HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment))
+        let owner = "local_\(UUID().uuidString.lowercased())@example.test"
+        let otherOwner = "other_\(owner)"
+        let credentials = CredentialsManager.shared
+        let previous = credentials.getItem(for: owner)
+        let retained = credentials.getItem(for: otherOwner)
+
+        func knownKeys(_ jid: String) -> [String] {
+            [jid] + [
+                "password", "token", "secret", "counter", "validation_key", "stream-management-credential-epoch",
+                "xabberAccountUUID", "xabberAccountLinked", "xabberAccountToken", "xabberAccountTokenExpire",
+                "xabberDeviceId", "pushEndpointRegistration", "deviceId", "registrationId",
+                "identityKeyPublicKey", "identityKeyPrivateKey", "7_preKeySerializedData",
+                "123456_signedPreKeySerializedData", "urn:xmpp:omemo:2_state-v1",
+                "urn:xmpp:omemo:2_xabbercryptoswift-state-v2", "urn:xmpp:omemo:2_scheduled-preview-key-v1"
+            ].map { [jid, $0].prp() }
+        }
+        let removed = knownKeys(owner)
+        let preserved = knownKeys(otherOwner) + [
+            "\(owner).other_password", "\(owner)_unknown", "\(owner)_secret_backup",
+            "\(owner)_7_extra_preKeySerializedData", "\(owner)_001_signedPreKeySerializedData",
+            "\(owner)_urn:xmpp:omemo:2_future", "unrelated-\(UUID())"
+        ]
+        let entries = (removed + preserved).map { key in
+            accountQuery(key, wrapped: !key.contains("urn:xmpp:omemo:2"))
+        }
+        defer { entries.forEach { SecItemDelete($0 as CFDictionary) } }
+        for entry in entries { try insertCredential(entry) }
+
+        try credentials.removeAccountCredentials(for: owner)
+        try credentials.removeAccountCredentials(for: owner)
+
+        for (index, key) in (removed + preserved).enumerated() {
+            XCTAssertEqual(SecItemCopyMatching(entries[index] as CFDictionary, nil),
+                           index < removed.count ? errSecItemNotFound : errSecSuccess, key)
+        }
+        XCTAssertTrue(previous.isInvalidate)
+        XCTAssertFalse(credentials.getItem(for: owner) === previous)
+        XCTAssertTrue(credentials.getItem(for: otherOwner) === retained)
+    }
+
+    func testAccountCredentialRemovalRecognizesPushOwnerWithoutTrustingNodeName() throws {
+        try XCTSkipUnless(HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment))
+        let owner = "push-\(UUID().uuidString.lowercased())@example.test"
+        let other = "other-\(owner)"
+        let cached = CredentialsManager.shared.getItem(for: owner)
+        let removed = accountQuery("node-\(UUID())", wrapped: true)
+        let retained = accountQuery("\(owner)_token", wrapped: true)
+        let retainedEpoch = accountQuery("\(owner)_stream-management-credential-epoch", wrapped: true)
+        let unknown = accountQuery("\(owner)_unknown", wrapped: true)
+        defer { [removed, retained, retainedEpoch, unknown].forEach { SecItemDelete($0 as CFDictionary) } }
+        for (query, jid) in [(removed, owner), (retained, other), (retainedEpoch, other)] {
+            let record = PushCredentialRecord(host: "example.test", secret: "fixture", jid: jid,
+                                              service: "push.example.test", jwt: "fixture")
+            try insertCredential(query, data: JSONEncoder().encode(record), accessibility: kSecAttrAccessibleAfterFirstUnlock)
+        }
+        try insertCredential(unknown, data: JSONEncoder().encode(["jid": owner]),
+                             accessibility: kSecAttrAccessibleAfterFirstUnlock)
+
+        try CredentialsManager.shared.removeAccountCredentials(for: owner)
+
+        XCTAssertTrue(cached.isInvalidate)
+        XCTAssertEqual(SecItemCopyMatching(removed as CFDictionary, nil), errSecItemNotFound)
+        XCTAssertEqual(SecItemCopyMatching(retained as CFDictionary, nil), errSecSuccess)
+        XCTAssertEqual(SecItemCopyMatching(retainedEpoch as CFDictionary, nil), errSecSuccess)
+        XCTAssertEqual(SecItemCopyMatching(unknown as CFDictionary, nil), errSecSuccess)
+    }
+
+    func testAccountCredentialRemovalRejectsMissingOwnerAndInstallationKeyNames() throws {
+        try XCTSkipUnless(HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment))
+        for invalidOwner in ["", "time_signature", "@example.test", "abc@example.test/resource"] {
+            XCTAssertThrowsError(try CredentialsManager.shared.removeAccountCredentials(for: invalidOwner))
+        }
+    }
+
+    func testReentryAfterLogoutPreservesForeignPushRecordsNamedLikeLoginKeys() throws {
+        try XCTSkipUnless(HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment))
+        let owner = "reentry-\(UUID().uuidString.lowercased())@example.test"
+        let other = "other-\(owner)"
+        let credentials = CredentialsManager.shared
+        let record = PushCredentialRecord(host: "example.test", secret: "fixture", jid: other,
+                                          service: "push.example.test", jwt: "fixture")
+        let unrelated = accountQuery("\(other)_secret", wrapped: true)
+        let unrelatedNode = accountQuery("node-\(UUID())", wrapped: true)
+        let password = accountQuery("\(owner)_password", wrapped: true)
+        defer { [unrelated, unrelatedNode, password].forEach { SecItemDelete($0 as CFDictionary) } }
+        try insertCredential(unrelated)
+        try insertCredential(unrelatedNode, data: JSONEncoder().encode(record), accessibility: kSecAttrAccessibleAfterFirstUnlock)
+        try insertCredential(password)
+        XCTAssertTrue(credentials.canWriteLoginCredentials(for: owner))
+        try credentials.removeAccountCredentials(for: owner)
+
+        for node in [owner, "\(owner)_token", "\(owner)_password", "\(owner)_stream-management-credential-epoch"] {
+            let collision = accountQuery(node, wrapped: true)
+            defer { SecItemDelete(collision as CFDictionary) }
+            try insertCredential(collision, data: JSONEncoder().encode(record), accessibility: kSecAttrAccessibleAfterFirstUnlock)
+            try credentials.removeAccountCredentials(for: owner)
+            guard !credentials.canWriteLoginCredentials(for: owner) else {
+                return XCTFail("Login must stop before touching a push registration")
+            }
+            XCTAssertEqual(AccountManager.shared.create(jid: owner, password: "fixture", nickname: nil,
+                                                        isFromRegister: false), .accountStoreUnavailable)
+            XCTAssertNil(AccountManager.shared.find(for: owner))
+            XCTAssertEqual(try credentials.getPushCredentials(for: node).jid, other)
+        }
+        XCTAssertTrue(credentials.canWriteLoginCredentials(for: owner))
+    }
+
+    private func accountQuery(_ key: String, wrapped: Bool) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: CredentialsManager.uniqueServiceName(),
+            kSecAttrAccount as String: key,
+            kSecAttrSynchronizable as String: false
+        ]
+        if wrapped {
+            query[kSecAttrAccount as String] = Data(key.utf8)
+            query[kSecAttrGeneric as String] = Data(key.utf8)
+        }
+        return query
+    }
+
+    private func insertCredential(_ query: [String: Any], data: Data = Data("fixture".utf8),
+                                  accessibility: CFString = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) throws {
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = accessibility
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw CredentialsManager.OMEMO2KeychainError.operationFailed(status) }
+    }
+
     func testAccountCryptoRemovalPropagatesProtectedStateFailureAndRollsBackCallerTransaction() throws {
         let previous = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "omemo-removal-failure-\(UUID())")

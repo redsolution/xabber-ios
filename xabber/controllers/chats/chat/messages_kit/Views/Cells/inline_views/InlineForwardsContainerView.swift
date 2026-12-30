@@ -57,13 +57,9 @@ class InlineMessageAttachmentView: ModernContainerView {
         return view
     }()
     
-    let videosView: InlineVideosGridView = {
-        let view = InlineVideosGridView()
-        
-//        view.backgroundColor = .black
-        
-        return view
-    }()
+    let mediaView = InlineMediaGridView(frame: .zero)
+    var imagesView: InlineImagesGridView { mediaView.imagesView }
+    var videosView: InlineVideosGridView { mediaView.videosView }
 
     let locationsView: InlineLocationsGridView = {
         let view = InlineLocationsGridView()
@@ -74,13 +70,6 @@ class InlineMessageAttachmentView: ModernContainerView {
     let contactsView: InlineContactsGridView = {
         let view = InlineContactsGridView()
 
-        return view
-    }()
-    
-    let imagesView: InlineImagesGridView = {
-        let view = InlineImagesGridView()
-        
-        
         return view
     }()
     
@@ -155,51 +144,16 @@ class InlineMessageAttachmentView: ModernContainerView {
         )
     }
     
-    func layoutImagesView(with size: MessageAttachmentSizes, attributes: MessagesCollectionViewLayoutAttributes) {
-        let offsetItems: [CGSize] = [
-            size.authorSize,
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
-        self.imagesView.frame = CGRect(
-            origin: CGPoint(x: 0, y: offset),
-            size: size.imagesContainerSize
-        )
+    func layoutMediaView(with size: MessageAttachmentSizes, attributes: MessagesCollectionViewLayoutAttributes) {
+        let block = size.imagesContainerSize == .zero ? size.videosContainerSize : size.imagesContainerSize
+        let frame = CGRect(origin: CGPoint(x: 0, y: size.authorSize.height),
+                           size: size.mediaGrid == .empty ? block : size.mediaGrid.size)
+        mediaView.apply(size.mediaGrid, frame: block == .zero ? .zero : frame)
         let radius = CommonConfigManager.shared.messageStyleConfig.containers.level_1.border.getRadiusFor(index: attributes.cornerRadius)
-        self.imagesView.configure(
-            side: .left,
-            radiusLU: radius.leftUpper,
-            radiusRU: radius.rightUpper,
-            radiusRB: radius.rightBottom,
-            radiusLB: radius.leftBottom
-        )
+        mediaView.configure(side: .left, radiusLU: radius.leftUpper, radiusRU: radius.rightUpper,
+                            radiusRB: radius.rightBottom, radiusLB: radius.leftBottom)
     }
-    
-    func layoutVideosView(with size: MessageAttachmentSizes, attributes: MessagesCollectionViewLayoutAttributes) {
-        let offsetItems = [
-            size.authorSize,
-            size.imagesContainerSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
-        self.videosView.frame = CGRect(
-            origin: CGPoint(x: 0, y: offset).padding(
-                x: CommonMessageSizeCalculator.attachmentPadding.left,
-                y: CommonMessageSizeCalculator.attachmentPadding.top
-            ),
-            size: size.videosContainerSize.padding(
-                width: CommonMessageSizeCalculator.attachmentPadding.horizontal,
-                height: CommonMessageSizeCalculator.attachmentPadding.vertical
-            )
-        )
-        let radius = CommonConfigManager.shared.messageStyleConfig.containers.level_1.border.getRadiusFor(index: attributes.cornerRadius)
-        self.videosView.configure(
-            side: .left,
-            radiusLU: radius.leftUpper,
-            radiusRU: radius.rightUpper,
-            radiusRB: radius.rightBottom,
-            radiusLB: radius.leftBottom
-        )
-    }
-    
+
     func layoutAudiosView(with size: MessageAttachmentSizes, attributes: MessagesCollectionViewLayoutAttributes) {
         let offsetItems = [
             size.authorSize,
@@ -325,8 +279,7 @@ class InlineMessageAttachmentView: ModernContainerView {
         }
         addSubview(containerView)
         containerView.addSubview(authorLabel)
-        containerView.addSubview(imagesView)
-        containerView.addSubview(videosView)
+        containerView.addSubview(mediaView)
         containerView.addSubview(locationsView)
         containerView.addSubview(contactsView)
         containerView.addSubview(audiosView)
@@ -359,9 +312,8 @@ class InlineMessageAttachmentView: ModernContainerView {
             resetAttachmentContent()
         }
         self.messagePrimary = message.primary
-        imagesView.allowsAutomaticPhotos = allowsAutomaticPhotos || message.outgoing
-        imagesView.updateContent(message.images, representedBy: message.primary, owner: message.owner)
-        videosView.updateContent(message.videos, representedBy: message.primary, owner: message.owner)
+        mediaView.bind(images: message.images, videos: message.videos, primary: message.primary,
+                       owner: message.owner, allowsPhotos: allowsAutomaticPhotos || message.outgoing, delegate: delegate)
         locationsView.updateContent(message.locations, representedBy: message.primary)
         contactsView.updateContent(
             message.contacts,
@@ -375,7 +327,7 @@ class InlineMessageAttachmentView: ModernContainerView {
             palette: palette,
             representedBy: message.primary
         )
-        messageLabel.attributedText = message.textMessage
+        messageLabel.bindMessage(message.textMessage, primary: message.primary, reveals: (delegate as? ChatViewController)?.spoilerReveals)
         authorLabel.attributedText = message.attributedAuthor
         forwardCard = message.forwardCard
         let canOpenCard = forwardCard?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -411,7 +363,7 @@ class InlineMessageAttachmentView: ModernContainerView {
         resetAttachmentContent()
         delegate = nil
         messagePrimary = ""
-        messageLabel.attributedText = nil
+        messageLabel.bindMessage(nil, primary: "", reveals: nil)
         authorLabel.attributedText = nil
         forwardCard = nil
         authorLabel.activation = nil
@@ -458,8 +410,7 @@ class InlineMessageAttachmentView: ModernContainerView {
     }
 
     private func resetAttachmentContent() {
-        imagesView.resetState()
-        videosView.resetState()
+        mediaView.resetState()
         locationsView.resetState()
         contactsView.resetState()
         audiosView.resetState()
@@ -467,14 +418,6 @@ class InlineMessageAttachmentView: ModernContainerView {
     }
 
     func reflowAttachmentFrames(for message: MessageAttachment) {
-        reflow(
-            views: imagesView.views,
-            frames: imagesView.prepareGrid(message.images)
-        )
-        reflow(
-            views: videosView.views,
-            frames: videosView.prepareGrid(message.videos)
-        )
         reflow(
             views: locationsView.views,
             frames: locationsView.prepareGrid(message.locations)
@@ -491,8 +434,6 @@ class InlineMessageAttachmentView: ModernContainerView {
             views: filesView.views,
             frames: filesView.prepareGrid(message.files)
         )
-        imagesView.refreshThumbnailBindings()
-        videosView.refreshThumbnailBindings()
     }
 
     private func reflow<View: UIView>(
@@ -510,32 +451,11 @@ class InlineMessageAttachmentView: ModernContainerView {
            authorLabel.bounds.contains(convert(touchPoint, to: authorLabel)) {
             return activateForwardAuthor()
         }
-//        for (index, item) in grid.enumerated() {
-//            if item.cell.contains(point) {
-//                //                callback?(messageId, index, false)
-//            }
-//        }
+        if mediaView.handleTouch(convert(touchPoint, to: containerView)) { return true }
         if self.filesView.frame.contains(touchPoint) {
             let translatedPoint = touchPoint.translate(x: -self.filesView.frame.minX, y: -self.filesView.frame.minY)
             if self.filesView.handleTouch(at: translatedPoint, callback: { url in
                 self.delegate?.didTapOnFile(url: url)
-            }) {
-                return true
-            }
-        } else if self.imagesView.frame.contains(touchPoint) {
-            let translatedPoint = touchPoint.translate(x: -self.imagesView.frame.minX, y: -self.imagesView.frame.minY)
-            if self.imagesView.handleTouch(at: translatedPoint, callback: { (urls, url, referencePrimary, isSensitive) in
-//                if isSensitive {
-////                    fatalError()
-//                }
-                self.delegate?.didTapOnPhoto(message: self.messagePrimary, urls: urls, url: url, referencePrimary: referencePrimary, isSensitive: isSensitive)
-            }) {
-                return true
-            }
-        } else if self.videosView.frame.contains(touchPoint) {
-            let translatedPoint = touchPoint.translate(x: -self.videosView.frame.minX, y: -self.videosView.frame.minY)
-            if self.videosView.handleTouch(at: translatedPoint, callback: { (_, url, referencePrimary, isSensitive) in
-                self.delegate?.didTapOnVideo(message: self.messagePrimary, url: url, referencePrimary: referencePrimary, isSensitive: isSensitive)
             }) {
                 return true
             }
@@ -692,8 +612,7 @@ class InlineForwardsContainerView: InlineAttachmentView {
             )
             view.layoutContainerView(with: sizeItem, attributes: attributes)
             view.layoutAuthorLabel(with: sizeItem, attributes: attributes)
-            view.layoutImagesView(with: sizeItem, attributes: attributes)
-            view.layoutVideosView(with: sizeItem, attributes: attributes)
+            view.layoutMediaView(with: sizeItem, attributes: attributes)
             view.layoutLocationsView(with: sizeItem, attributes: attributes)
             view.layoutContactsView(with: sizeItem, attributes: attributes)
             view.layoutAudiosView(with: sizeItem, attributes: attributes)

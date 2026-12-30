@@ -420,11 +420,26 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return marker
     }()
     
-    let authorView: MessageLabel = {
-        let view = MessageLabel()
-        
+    /// Ask for the action lazily. Rights, selection mode and the represented
+    /// account can change without reconfiguring this visible message.
+    private final class AuthorLabel: MessageLabel {
+        var mentionAction: (() -> UIAccessibilityCustomAction?)?
+        override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+            get {
+                if let action = mentionAction?() { return [action] }
+                return super.accessibilityCustomActions
+            }
+            set { super.accessibilityCustomActions = newValue }
+        }
+    }
+
+    private(set) lazy var authorView: MessageLabel = {
+        let view = AuthorLabel()
+        view.mentionAction = { [weak self] in self?.authorMentionAction() }
         return view
     }()
+    private var authorMention: ChatGroupAuthorMention?
+    private var originalAuthor: NSAttributedString?
     
     var forwardsContainer: InlineForwardsContainerView = {
         let view = InlineForwardsContainerView(frame: .zero)
@@ -448,11 +463,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return view
     }()
     
-    var videosView: InlineVideosGridView = {
-        let view = InlineVideosGridView()
-                
-        return view
-    }()
+    let mediaView = InlineMediaGridView(frame: .zero)
+    var imagesView: InlineImagesGridView { mediaView.imagesView }
+    var videosView: InlineVideosGridView { mediaView.videosView }
 
     var locationsView: InlineLocationsGridView = {
         let view = InlineLocationsGridView()
@@ -466,12 +479,50 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return view
     }()
     
-    var imagesView: InlineImagesGridView = {
-        let view = InlineImagesGridView()
-                
-        return view
-    }()
-    
+    let linkPreviewContainer = UIView()
+    private var previewViews: [ChatLinkPreviewView] = []
+    private var previewLayouts: [ChatLinkPreviewLayout] = []
+
+    private func clearPreviews() {
+        for view in previewViews {
+            view.cancel()
+            view.removeFromSuperview()
+        }
+        previewViews.removeAll()
+    }
+
+    private func configurePreviews(_ message: MessageType, flow: MessagesCollectionViewFlowLayout?) {
+        clearPreviews()
+        for card in message.linkPreviews {
+            let primary = message.primary
+            let canLoad = flow?.hasFailedCover(primary: primary, card: card) == false
+            let view = ChatLinkPreviewView(card: card, outgoing: message.isOutgoing,
+                                           owner: canLoad ? message.owner : nil)
+            view.onImageFailure = { [weak flow] in
+                flow?.previewImageFailed(primary: primary, card: card)
+            }
+            view.openLink = { [weak self] in
+                guard let delegate = self?.delegate, !delegate.isInSelection() else { return false }
+                delegate.didSelectURL(card.url, displayText: card.url.absoluteString)
+                return true
+            }
+            linkPreviewContainer.addSubview(view)
+            previewViews.append(view)
+            if isAvatarWorkEnabled { view.resume() }
+        }
+        positionPreviews()
+    }
+
+    private func positionPreviews() {
+        var y: CGFloat = 0
+        for (view, layout) in zip(previewViews, previewLayouts) {
+            y += ChatLinkPreviewLayout.spacing
+            view.frame = CGRect(x: 0, y: y, width: layout.width, height: layout.height)
+            view.apply(layout)
+            y += layout.height
+        }
+    }
+
     let labelContainer: UIView = {
         let view = UIView()
         
@@ -513,9 +564,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         }
         // Pair bubble and attachment geometry with their content. UIKit can
         // deliver a replacement row's layout before reconfiguring this cell.
-        guard messagePrimary.isEmpty ||
-                (attributes.messagePrimary == messagePrimary &&
-                 attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount) else {
+        guard messagePrimary.isEmpty || matchesBoundContent(attributes) else {
             pendingLayoutAttributes = attributes.copy() as? MessagesCollectionViewLayoutAttributes
             return
         }
@@ -526,13 +575,18 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         super.apply(attributes)
         layoutAuthorView(with: attributes)
         layoutForwardsContainer(with: attributes)
-        layoutImagesView(with: attributes)
-        layoutVideosView(with: attributes)
+        layoutMediaView(with: attributes)
         layoutLocationsView(with: attributes)
         layoutContactsView(with: attributes)
         layoutAudiosView(with: attributes)
         layoutFilesView(with: attributes)
         layoutLabelView(with: attributes)
+        previewLayouts = attributes.linkPreviewLayouts
+        linkPreviewContainer.frame = CGRect(
+            x: attributes.messageLabelInsets.left, y: labelContainer.frame.maxY,
+            width: previewLayouts.first?.width ?? 0,
+            height: previewLayouts.reduce(0) { $0 + $1.height + ChatLinkPreviewLayout.spacing })
+        positionPreviews()
         layoutWarningLabel(with: attributes)
         layoutBotKeyboardGrid(with: attributes)
         layoutTimeMarker(with: attributes)
@@ -540,8 +594,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             frames: [
                 .init(name: "author", frame: authorView.frame),
                 .init(name: "forwards", frame: forwardsContainer.frame),
-                .init(name: "images", frame: imagesView.frame),
-                .init(name: "videos", frame: videosView.frame),
+                .init(name: "media", frame: mediaView.frame),
                 .init(name: "locations", frame: locationsView.frame),
                 .init(name: "contacts", frame: contactsView.frame),
                 .init(name: "audios", frame: audiosView.frame),
@@ -591,10 +644,11 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutForwardsContainer(with attributes: MessagesCollectionViewLayoutAttributes) {
-        let offsetItems = [
-            attributes.authorInlineSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
+        guard attributes.forwardsContainerViewSize != .zero else {
+            if forwardsContainer.frame != .zero { forwardsContainer.frame = .zero }
+            return
+        }
+        let offset = attributes.authorInlineSize.height
         self.forwardsContainer.frame = CGRect(
             origin: CGPoint(x: 0, y: offset).padding(x: 0, y:0),
             size: attributes.forwardsContainerViewSize.padding(width: 0, height: 4)
@@ -602,131 +656,32 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         self.forwardsContainer.layout(with: attributes)
     }
     
-    func layoutImagesView(with attributes: MessagesCollectionViewLayoutAttributes) {
-        let offsetItems = [
-            attributes.authorInlineSize,
-            attributes.forwardsContainerViewSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
-        self.imagesView.frame = CGRect(
-            origin: CGPoint(x: 0, y: offset).padding(x: 2, y: 2),
-            size: attributes.imagesInlineViewSize.padding(width: 4, height: 4)
-        )
-//        let radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.image.getRadiusFor(index: "16")
-        var radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.image.getRadiusFor(index: attributes.cornerRadius)
-        switch attributes.tail {
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.noTail.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.smooth.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubble.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubbles.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.curvy.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.stripes.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.transparent.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.wedge.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.image.image.getRadiusFor(index: attributes.cornerRadius)
-            default:
-                break
+    func layoutMediaView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        let block = attributes.imagesInlineViewSize == .zero ? attributes.videosInlineViewSize : attributes.imagesInlineViewSize
+        guard block != .zero else {
+            mediaView.apply(.empty, frame: .zero)
+            return
         }
-        self.imagesView.configure(
+        let offset = attributes.authorInlineSize.height + attributes.forwardsContainerViewSize.height
+        mediaView.apply(attributes.mediaGrid, frame: CGRect(
+            origin: CGPoint(x: 2, y: offset + 2), size: block.padding(width: 4, height: 4)
+        ))
+        let radius = ChatMessageBubbleGeometry.style(tail: attributes.tail)
+            .image.image.getRadiusFor(index: attributes.cornerRadius)
+        mediaView.configure(
             side: .right,
             radiusLU: radius.leftUpper,
             radiusRU: radius.rightUpper,
             radiusRB: radius.rightBottom,
             radiusLB: radius.leftBottom
         )
-        self.imagesView.refreshThumbnailBindings()
     }
-    
-    func layoutVideosView(with attributes: MessagesCollectionViewLayoutAttributes) {
-        let offsetItems = [
-            attributes.authorInlineSize,
-            attributes.forwardsContainerViewSize,
-            attributes.imagesInlineViewSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
-        self.videosView.frame = CGRect(
-            origin: CGPoint(x: 0, y: offset).padding(x: 2, y: 2),
-            size: attributes.videosInlineViewSize.padding(width: 4, height: 4)
-        )
-        var radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-        switch attributes.tail {
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.noTail.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.smooth.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubble.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubbles.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.curvy.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.stripes.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.transparent.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.wedge.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-            default:
-                break
-        }
-        self.videosView.configure(
-            side: .right,
-            radiusLU: radius.leftUpper,
-            radiusRU: radius.rightUpper,
-            radiusRB: radius.rightBottom,
-            radiusLB: radius.leftBottom
-        )
-        self.videosView.refreshThumbnailBindings()
-    }
-    
+
     func layoutAudiosView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.audioInlineViewSize != .zero else {
+            if audiosView.frame != .zero { audiosView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -743,6 +698,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     func layoutLocationsView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.locationsInlineViewSize != .zero else {
+            if locationsView.frame != .zero { locationsView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -785,6 +744,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     func layoutContactsView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.contactsInlineViewSize != .zero else {
+            if contactsView.frame != .zero { contactsView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -800,6 +763,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutFilesView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.filesInlineViewSize != .zero else {
+            if filesView.frame != .zero { filesView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -845,6 +812,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     func layoutWarningLabel(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.warningInlineViewSize != .zero else {
+            if warningLabel.frame != .zero { warningLabel.frame = .zero }
+            return
+        }
         let labelContainerSize = CGSize(
             width: attributes.textInlineViewSize.width + attributes.messageLabelInsets.horizontal,
             height: attributes.textInlineViewSize == .zero ? 0 : attributes.textInlineViewSize.height + attributes.messageLabelInsets.vertical
@@ -858,7 +829,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             attributes.contactsInlineViewSize,
             attributes.audioInlineViewSize,
             attributes.filesInlineViewSize,
-            labelContainerSize
+            labelContainerSize,
+            linkPreviewContainer.frame.size
         ]
         let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
         warningLabel.frame = CGRect(
@@ -899,6 +871,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     public override func prepareForReuse() {
         
         super.prepareForReuse()
+        clearPreviews()
+        previewLayouts = []
+        linkPreviewContainer.frame = .zero
         
         avatarSubscription?.cancel()
         avatarSubscription = nil
@@ -906,18 +881,23 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedAvatarIdentity = nil
         avatarNeedsResume = false
         messagePrimary = ""
-        appliedLayoutPrimary = nil
+        // Keep only the identity of the last layout. Rebinding the same row can
+        // require restoring its frames from the current collection snapshot.
         pendingLayoutAttributes = nil
         avatarView.image = nil
         avatarView.isHidden = true
-        messageLabel.attributedText = nil
-        messageLabel.text = nil
+        messageLabel.bindMessage(nil, primary: "", reveals: nil)
         forwardsContainer.resetState()
         resetReusableAttachmentState()
+        hasInlineAttachments = false
+        authorMention = nil
+        originalAuthor = nil
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
-        botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        if !botKeyboardGrid.buttons.isEmpty {
+            botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        }
         botKeyboardGrid.isHidden = true
     }
     
@@ -926,14 +906,14 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         super.setupSubviews()
         containerView.addSubview(authorView)
         containerView.addSubview(forwardsContainer)
-        containerView.addSubview(imagesView)
-        containerView.addSubview(videosView)
+        containerView.addSubview(mediaView)
         containerView.addSubview(locationsView)
         containerView.addSubview(contactsView)
         containerView.addSubview(audiosView)
         containerView.addSubview(filesView)
         
         containerView.addSubview(labelContainer)
+        containerView.addSubview(linkPreviewContainer)
         containerView.addSubview(warningLabel)
         backgroundContentView.addSubview(botKeyboardGrid)
         containerView.addSubview(timeMarker)
@@ -1022,6 +1002,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             avatarDeliveryToken = nil
             avatarNeedsResume = representedAvatarIdentity != nil
         }
+        previewViews.forEach { $0.cancel() }
         locationsView.cancelOffscreenWork()
         contactsView.cancelOffscreenWork()
         audiosView.cancelOffscreenWork()
@@ -1034,6 +1015,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if avatarNeedsResume, let identity = representedAvatarIdentity {
             startAvatarRequest(identity)
         }
+        previewViews.forEach { $0.resume() }
         locationsView.resumeOnscreenWork()
         contactsView.resumeOnscreenWork()
         audiosView.resumeOnscreenWork()
@@ -1048,9 +1030,32 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             with: message,
             reuseInlineViews: reuseInlineViews,
             configuresInteractiveContent: true,
+            previewFlow: messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout,
             chatKind: (messagesCollectionView.messagesDataSource as? ChatViewController).map { DataStorageChatKind(conversationType: $0.conversationType) } ?? .privateChat
         )
         applyPendingLayout()
+        restoreMediaLayoutIfNeeded(for: message, at: indexPath, in: messagesCollectionView)
+    }
+
+    /// Reuse removes the old tiles and their frames. UIKit can rebind the same row
+    /// without calling apply again when its layout attributes have not changed.
+    private func restoreMediaLayoutIfNeeded(for message: MessageType, at indexPath: IndexPath,
+                                           in collection: MessagesCollectionView) {
+        guard appliedLayoutPrimary == message.primary,
+              mediaView.needsGeometry || forwardsContainer.inlineViews.contains(where: { $0.mediaView.needsGeometry }),
+              let flow = collection.collectionViewLayout as? MessagesCollectionViewFlowLayout,
+              let layout = flow.cache.layout(forPrimary: message.primary),
+              abs(layout.cellSize.width - flow.itemWidth) < 0.01,
+              layout.forwardsInlineViewSize.count == message.forwards.count,
+              forwardsContainer.inlineViews.count == message.forwards.count,
+              mediaView.matches(layout.mediaGrid, hasCaption: message.hasMediaCaption) else { return }
+        for (index, view) in forwardsContainer.inlineViews.enumerated() {
+            let hasCaption = (message.forwards[index].textMessage?.length ?? 0) > 0
+            guard view.mediaView.matches(layout.forwardsInlineViewSize[index].mediaGrid, hasCaption: hasCaption) else { return }
+        }
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: indexPath)
+        flow.previewLayout(layout, for: message).apply(to: attributes)
+        apply(attributes)
     }
 
     private func bindMessagePrimary(_ primary: String) {
@@ -1059,6 +1064,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if let appliedLayoutPrimary, appliedLayoutPrimary != primary {
             forwardsContainer.resetState()
             forwardsContainer.frame = .zero
+            mediaView.resetState()
             self.appliedLayoutPrimary = nil
         }
         if pendingLayoutAttributes?.messagePrimary != primary {
@@ -1066,10 +1072,16 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         }
     }
 
+    private func matchesBoundContent(_ attributes: MessagesCollectionViewLayoutAttributes) -> Bool {
+        guard attributes.messagePrimary == messagePrimary,
+              attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount else { return false }
+        // A temporary cache miss has no media block. Keep the existing frames
+        // until a matching layout arrives or the content actually loses its media.
+        return !mediaView.hasItems || attributes.imagesInlineViewSize != .zero || attributes.videosInlineViewSize != .zero
+    }
+
     private func applyPendingLayout() {
-        guard let attributes = pendingLayoutAttributes,
-              attributes.messagePrimary == messagePrimary,
-              attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount else { return }
+        guard let attributes = pendingLayoutAttributes, matchesBoundContent(attributes) else { return }
         apply(attributes)
     }
 
@@ -1090,12 +1102,16 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         forwardsContainer.inlineViews.forEach { $0.timeMarker.isHidden = true }
     }
 
+    private var hasInlineAttachments = false
+
     private func applyTextVisualContent(
         with message: MessageType,
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool,
+        previewFlow: MessagesCollectionViewFlowLayout? = nil,
         chatKind: DataStorageChatKind = .privateChat
     ) {
+        configurePreviews(message, flow: previewFlow)
         let previewButtons = message.botKeyboardInlinePreviewRows
         var handles: [String: BotKeyboardInlineHandle] = [:]
         let items: [[BotKeyboardGridView.Item]]
@@ -1114,33 +1130,55 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 }
             }
         }
-        botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
-            guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
-            self.delegate?.didTapBotKeyboard(handle)
-        })
+        if !items.isEmpty || !botKeyboardGrid.buttons.isEmpty {
+            botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
+                guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
+                self.delegate?.didTapBotKeyboard(handle)
+            })
+        }
         botKeyboardGrid.isHidden = items.isEmpty
         messageLabel.configure {
             switch message.kind {
                 case .attributedText(let text):
-                    messageLabel.attributedText = text
+                    messageLabel.bindMessage(text, primary: message.primary, reveals: (delegate as? ChatViewController)?.spoilerReveals)
                 default:
                     break
             }
         }
-        authorView.attributedText = message.attributedAuthor
+        authorMention = configuresInteractiveContent ? ChatGroupAuthorMention(message: message) : nil
+        originalAuthor = message.attributedAuthor
+        authorView.attributedText = styledAuthor(originalAuthor)
         warningLabel.text = message.messageWarningText
         warningLabel.isHidden = message.messageWarningText == nil
-        let palette = AccountColorManager.shared.palette(for: message.owner)
         self.timeMarker.configure(
             text: message.timeMarkerText,
             indicator: message.indicator,
             withBackplate: usesTimeMarkerBackplate(for: message)
         )
+        let needsAttachments = !message.images.isEmpty || !message.videos.isEmpty || !message.locations.isEmpty
+            || !message.contacts.isEmpty || !message.files.isEmpty || !message.audios.isEmpty || !message.forwards.isEmpty
+        if needsAttachments {
+            configureInlineAttachments(with: message, reuseInlineViews: reuseInlineViews, chatKind: chatKind)
+        } else if hasInlineAttachments {
+            // A live edit can remove the last attachment without a reuse callback.
+            forwardsContainer.resetState()
+            resetReusableAttachmentState()
+        }
+        hasInlineAttachments = needsAttachments
+
+        if configuresInteractiveContent {
+            ensureLongPressGestureInstalled()
+            configureAvatar(for: message)
+        }
+    }
+
+    private func configureInlineAttachments(with message: MessageType, reuseInlineViews: Bool, chatKind: DataStorageChatKind) {
+        let palette = AccountColorManager.shared.palette(for: message.owner)
         let allowsPhotos = DataStorageMediaPolicy.automaticallyLoadPhotos(enabled: DataStoragePreferences.shared.photos(chatKind), outgoing: message.isOutgoing, local: false)
-        imagesView.allowsAutomaticPhotos = allowsPhotos
+        mediaView.bind(images: message.images, videos: message.videos, primary: message.primary,
+                       owner: message.owner, allowsPhotos: allowsPhotos, delegate: delegate)
         forwardsContainer.allowsAutomaticPhotos = DataStoragePreferences.shared.photos(chatKind)
         if reuseInlineViews {
-            self.imagesView.updateContent(message.images, representedBy: message.primary, owner: message.owner)
             self.locationsView.updateContent(message.locations, representedBy: message.primary)
             self.contactsView.updateContent(
                 message.contacts,
@@ -1153,7 +1191,6 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 representedBy: message.primary
             )
         } else {
-            self.imagesView.configure(message.images, representedBy: message.primary, owner: message.owner)
             self.locationsView.configure(message.locations, representedBy: message.primary)
             self.contactsView.configure(
                 message.contacts,
@@ -1170,17 +1207,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if reuseInlineViews {
             self.audiosView.updateContent(message.audios, palette: palette)
             self.forwardsContainer.updateContent(message.forwards, palette: palette, delegate: delegate)
-            self.videosView.updateContent(message.videos, representedBy: message.primary, owner: message.owner)
         } else {
             self.audiosView.configure(message.audios, palette: palette)
             self.forwardsContainer.configure(message.forwards, palette: palette, delegate: delegate)
-            self.videosView.configure(message.videos, representedBy: message.primary, owner: message.owner)
-        }
-        self.imagesView.layer.backgroundColor = MDCPalette.grey.tint100.cgColor
-
-        if configuresInteractiveContent {
-            ensureLongPressGestureInstalled()
-            configureAvatar(for: message)
         }
     }
 
@@ -1196,8 +1225,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     private func resetReusableAttachmentState() {
-        imagesView.resetState()
-        videosView.resetState()
+        mediaView.resetState()
         locationsView.resetState()
         contactsView.resetState()
         audiosView.resetState()
@@ -1226,7 +1254,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             colorKey: message.groupchatAuthorId.isNotEmpty
                 ? message.groupchatAuthorId
                 : message.owner,
-            displaySize: ChatCollectionPrefetchSize(width: 32, height: 32),
+            displaySize: ChatCollectionPrefetchSize(width: NativeGlassBarStyle.buttonSize, height: NativeGlassBarStyle.buttonSize),
             scale: Double(window?.screen.scale ?? UIScreen.main.scale),
             traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle),
             owner: message.owner
@@ -1313,27 +1341,48 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         self.delegate?.onLongTapMessage(cell: self)
     }
     
+    private func styledAuthor(_ original: NSAttributedString?) -> NSAttributedString? {
+        guard let original, let source = authorMention, let chat = delegate as? ChatViewController,
+              chat.conversationType == .group, chat.owner == source.owner, chat.jid == source.groupJID
+        else { return original }
+        return chat.groupAuthorText(original, memberID: source.memberID)
+    }
+
+    func refreshAuthorColor() {
+        guard authorMention != nil else { return }
+        authorView.attributedText = styledAuthor(originalAuthor)
+    }
+
+    private func authorMentionAction() -> UIAccessibilityCustomAction? {
+        guard let source = authorMention, delegate?.canMentionGroupAuthor(source) == true else { return nil }
+        return UIAccessibilityCustomAction(name: L10n.text("chat_message__action_mention", fallback: "Mention")) {
+            [weak self] _ in
+            guard let self, self.authorMention == source else { return false }
+            return self.activateAuthorMention()
+        }
+    }
+
+    private func activateAuthorMention() -> Bool {
+        guard let source = authorMention, messagePrimary == source.messagePrimary,
+              !authorView.isHidden, let delegate, !delegate.isInSelection() else { return false }
+        return delegate.didTapGroupAuthor(source)
+    }
+
     override func cellContentView(canHandle touchPoint: CGPoint) -> Bool {
+        if authorMention != nil,
+           authorView.bounds.contains(messageContainerView.convert(touchPoint, to: authorView)),
+           activateAuthorMention() { return true }
+        if !previewViews.isEmpty {
+            let point = messageContainerView.convert(touchPoint, to: linkPreviewContainer)
+            if let view = previewViews.first(where: { $0.frame.contains(point) }) {
+                return view.openLink?() ?? false
+            }
+        }
+        if mediaView.handleTouch(messageContainerView.convert(touchPoint, to: containerView)) { return true }
         if self.filesView.frame.contains(touchPoint) {
             let translatedPoint = touchPoint.translate(x: -self.filesView.frame.minX, y: -self.filesView.frame.minY)
             if self.filesView.handleTouch(at: translatedPoint, callback: { url in
                 self.delegate?.didTapOnFile(url: url)
-            }) {
-                return true
-            }
-        }
-        if self.imagesView.frame.contains(touchPoint) {
-            let translatedPoint = touchPoint.translate(x: -self.imagesView.frame.minX, y: -self.imagesView.frame.minY)
-            if self.imagesView.handleTouch(at: translatedPoint, callback: { (urls, url, referencePrimary, isSensitive) in
-                self.delegate?.didTapOnPhoto(message: self.messagePrimary, urls: urls, url: url, referencePrimary: referencePrimary, isSensitive: isSensitive)
-            }) {
-                return true
-            }
-        }
-        if self.videosView.frame.contains(touchPoint) {
-            let translatedPoint = touchPoint.translate(x: -self.videosView.frame.minX, y: -self.videosView.frame.minY)
-            if self.videosView.handleTouch(at: translatedPoint, callback: { (_, url, referencePrimary, isSensitive) in
-                self.delegate?.didTapOnVideo(message: self.messagePrimary, url: url, referencePrimary: referencePrimary, isSensitive: isSensitive)
             }) {
                 return true
             }
@@ -1360,11 +1409,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 return true
             }
         }
-        if self.forwardsContainer.frame.contains(touchPoint) {
-            let forwardPoint = messageContainerView.convert(touchPoint, to: forwardsContainer)
-            if forwardsContainer.handleTouch(at: forwardPoint) {
-                return true
-            }
+        let forwardPoint = messageContainerView.convert(touchPoint, to: forwardsContainer)
+        if forwardsContainer.bounds.contains(forwardPoint), forwardsContainer.handleTouch(at: forwardPoint) {
+            return true
         }
         let labelPoint = messageContainerView.convert(touchPoint, to: messageLabel)
         return messageLabel.handleGesture(labelPoint)

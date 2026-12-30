@@ -888,8 +888,9 @@ class SignInCreditionalsViewController: SimpleBaseViewController {
         guard creationResult == .created else {
             self.loginField.isEnabled = true
             self.passwordField.isEnabled = true
-            let localizedError = "Account already exists"
-                .localizeString(id: "account_already_exists", arguments: [])
+            let localizedError = creationResult == .accountStoreUnavailable
+                ? L10n.text("passcode__content__local_data_unavailable", fallback: "Could not open local data. Try again.")
+                : "Account already exists".localizeString(id: "account_already_exists", arguments: [])
             UIView.performWithoutAnimation {
                 self.subtitleButton.setTitleColor(.systemRed, for: .disabled)
                 self.subtitleButton.setAttributedTitle(

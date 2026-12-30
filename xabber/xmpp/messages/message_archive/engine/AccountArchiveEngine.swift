@@ -1437,6 +1437,21 @@ actor AccountArchiveEngine {
         var consumedOnlyContinuationBoundary: ArchiveCursor?
         var consumedOnlyContinuationBoundaries = Set<ArchiveCursor>()
         var firstPageClaim: ArchiveFirstPageSyncClaim?
+        // A synchronized opening keeps its own ledger fingerprint. A new
+        // sessionMAM fingerprint would discard the very boundary we are paging.
+        // Keep this authority only for the open window's exact older edge.
+        let synchronizedBoundary: ArchiveFreshnessToken?
+        if case .older(let boundary) = intent.locator,
+           case .verified(let current) = states[intent.conversation],
+           case .synchronizedHead(let generation, _, _) = current.freshnessToken,
+           generation == connection.generation,
+           current.verifiedSegment.oldest == boundary,
+           current.verifiedSegment.reachesLiveEdge,
+           !current.verifiedSegment.reachesArchiveStart {
+            synchronizedBoundary = current.freshnessToken
+        } else {
+            synchronizedBoundary = nil
+        }
         var transportedPageCount = 0
         while isCurrentPresentation(
             executionID,
@@ -1445,7 +1460,7 @@ actor AccountArchiveEngine {
             generation: connection.generation
         ) {
             let queryID = "archive.engine.\(UUID().uuidString)"
-            let freshnessToken = ArchiveFreshnessToken.sessionMAM(
+            let freshnessToken = synchronizedBoundary ?? ArchiveFreshnessToken.sessionMAM(
                 connectionGeneration: connection.generation,
                 queryID: queryID
             )
@@ -1702,7 +1717,14 @@ actor AccountArchiveEngine {
                     return
                 }
                 failureCount = recordFailure(descriptor, generation: connection.generation)
-                let retryable = isRetryable(error)
+                // Re-downloading an accepted older page cannot repair a rejected
+                // local commit. Keep transport retries for transient wire errors.
+                let retryable: Bool
+                if case .older = intent.locator, error is ArchiveCoverageRepositoryError {
+                    retryable = false
+                } else {
+                    retryable = isRetryable(error)
+                }
                 if !retryable || failureCount > retryDelays.count {
                     retainTerminalFailure(for: intent, descriptor: descriptor,
                         failedExecutionID: executionID, connectionGeneration: connection.generation,

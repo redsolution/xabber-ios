@@ -41,8 +41,8 @@ final class ChatArchiveLegacyPagingHardCutTests: XCTestCase {
         }
         XCTAssertTrue(archiveSource.contains("boundaryTerminals("))
         XCTAssertTrue(archiveSource.contains("receiveArchiveBoundaryTerminal("))
-        XCTAssertTrue(archiveSource.contains("scheduleArchiveHistoryAutomaticRetry("))
-        XCTAssertTrue(archiveSource.contains("archiveEngine.retry(conversation:"))
+        XCTAssertTrue(archiveSource.contains("scheduleArchiveAutomaticRecoveryIfNeeded("))
+        XCTAssertTrue(archiveSource.contains("archiveEngine.retryAfterTerminalFailure(recovery.intent,"))
         XCTAssertTrue(archiveSource.contains("prepareArchiveEngineVerifiedWindow(snapshot)"))
         XCTAssertTrue(archiveSource.contains("inspectPreparedArchiveEngineVerifiedWindow("))
         XCTAssertTrue(archiveSource.contains("commitPreparedArchiveEngineVerifiedWindow("))
@@ -64,7 +64,7 @@ final class ChatArchiveLegacyPagingHardCutTests: XCTestCase {
             in: source
         )
         let terminal = try sourceMethod(
-            named: "private func receiveArchiveBoundaryTerminal(",
+            named: "internal func receiveArchiveBoundaryTerminal(",
             in: source
         )
 
@@ -72,7 +72,7 @@ final class ChatArchiveLegacyPagingHardCutTests: XCTestCase {
         XCTAssertFalse(activity.contains("Retry"))
         XCTAssertFalse(activity.contains("endArchiveInteractiveCriticalSection"))
         XCTAssertTrue(terminal.contains("outcome.requestID"))
-        XCTAssertTrue(terminal.contains("scheduleArchiveHistoryAutomaticRetry("))
+        XCTAssertTrue(terminal.contains("scheduleArchiveAutomaticRecoveryIfNeeded("))
         XCTAssertFalse(terminal.contains("presentArchiveBoundaryRetry("))
         XCTAssertFalse(terminal.contains("archiveEngineRetryView.present"))
         XCTAssertFalse(terminal.contains("setSkeletonVisible(true)"))
@@ -273,12 +273,12 @@ final class ChatArchiveLegacyPagingHardCutTests: XCTestCase {
         )
     }
 
-    func testRemoteBoundaryFailureKeepsRequestAndSchedulesAutomaticRetry() throws {
+    func testRemoteBoundaryFailureRetainsIntentAndRestoresRequestForAutomaticRetry() throws {
         let archiveSource = try productionSource(
             "controllers/chats/chat/extension/ChatViewController+ArchiveEngine.swift"
         )
         let terminal = try sourceMethod(
-            named: "private func receiveArchiveBoundaryTerminal(",
+            named: "internal func receiveArchiveBoundaryTerminal(",
             in: archiveSource
         )
         XCTAssertTrue(terminal.contains("case .failed(let failure)"))
@@ -293,9 +293,15 @@ final class ChatArchiveLegacyPagingHardCutTests: XCTestCase {
         ).lowerBound
         let retryBranch = String(terminal[retryStart..<recoverStart])
 
-        XCTAssertTrue(retryBranch.contains("scheduleArchiveHistoryAutomaticRetry("))
-        XCTAssertTrue(retryBranch.contains("failure.retryCount"))
-        XCTAssertFalse(retryBranch.contains("timelineBoundaryRequest = nil"))
+        XCTAssertTrue(retryBranch.contains("scheduleArchiveAutomaticRecoveryIfNeeded("))
+        XCTAssertTrue(retryBranch.contains("archiveTerminalBoundaryFailure = request.isVisible ? outcome : nil"))
+        XCTAssertTrue(retryBranch.contains("timelineBoundaryRequest = nil"))
+        let recovery = try sourceMethod(named: "internal func scheduleArchiveAutomaticRecoveryIfNeeded(", in: archiveSource)
+        XCTAssertTrue(recovery.contains("current.intent.id == intent.id"))
+        XCTAssertTrue(recovery.contains("retryArchiveTerminalWindow(current,"))
+        let retry = try sourceMethod(named: "private func retryArchiveTerminalWindow(", in: archiveSource)
+        XCTAssertTrue(retry.contains("remoteIntentID: recovery.intent.id"))
+        XCTAssertTrue(retry.contains("expectedGeneration: generation, demandID: demandID"))
         XCTAssertFalse(retryBranch.contains("performPendingOpenMessageRequestIfNeeded()"))
         XCTAssertFalse(retryBranch.contains("requestTimelineBoundary("))
         XCTAssertFalse(terminal.contains("presentArchiveBoundaryRetry("))

@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 39)
+        XCTAssertEqual(XabberRealmSchema.current, 41)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )
@@ -52,6 +52,39 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
             "associatedJid",
             "date"
         ]))
+    }
+
+    func testSchema40UpgradePreservesAccountsWithoutAuthorizingAnyLogout() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 40)
+        old.objectTypes = [AccountStorageItem.self, ResourceStorageItem.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let account = AccountStorageItem()
+            account.jid = "preserved@example.test"
+            try realm.write { realm.add(account) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        let realm = try Realm(configuration: updated)
+        XCTAssertEqual(realm.objects(AccountStorageItem.self).first?.jid, "preserved@example.test")
+        XCTAssertTrue(realm.objects(PendingAccountCredentialDeletion.self).isEmpty)
+    }
+
+    func testSchema39PlainDraftSurvivesOptionalFormattingMigration() throws {
+        let old = Realm.Configuration(fileURL: realmURL, schemaVersion: 39)
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let chat = LastChatsStorageItem()
+            chat.primary = "draft"
+            chat.draftMessage = "Text & 🙂"
+            try realm.write { realm.add(chat) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        let realm = try Realm(configuration: updated)
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: "draft"))
+        XCTAssertEqual(chat.draftMessage, "Text & 🙂")
+        XCTAssertNil(chat.draftFormatting)
     }
 
     func testSchema36AddsEmptyCorrectionJournalWithoutLosingBoundary() throws {

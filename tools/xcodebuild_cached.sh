@@ -5,20 +5,25 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  tools/xcodebuild_cached.sh [build|test|build-for-testing|test-without-building|resolve|clean-cache] [xcodebuild args...]
+  tools/xcodebuild_cached.sh [build|test|build-for-testing|test-without-building|verify-app|resolve|clean-cache] [xcodebuild args...]
 
 Environment overrides:
   XABBER_XCODE_CACHE_ROOT  Default: $HOME/Library/Caches/XabberCodex/xabber-ios-core
   XABBER_WORKSPACE         Default: xabber.xcworkspace
   XABBER_SCHEME            Default: Debug
   XABBER_CONFIGURATION     Optional xcodebuild configuration
-  XABBER_DESTINATION       Optional xcodebuild destination
+  XABBER_DESTINATION       Explicit iOS destination for test actions
+  XABBER_TEST_PRODUCTS_ROOT  Optional test products directory (separated by application ID)
+  XABBER_HOSTED_TEST_BUNDLE_IDENTIFIER  Optional dedicated host, requires both isolation flags
+  TEST_RUNNER_XABBER_DISABLE_ACCOUNT_AUTOCONNECT=1 and TEST_RUNNER_XABBER_ISOLATED_STORAGE=1
+                           Required together for isolated testing and physical device unit tests
 
 Examples:
   tools/xcodebuild_cached.sh build
   XABBER_DESTINATION='platform=iOS Simulator,name=iPhone 17 Pro,OS=26.0' tools/xcodebuild_cached.sh test
   XABBER_DESTINATION='platform=iOS Simulator,id=<UUID>' tools/xcodebuild_cached.sh build-for-testing
   XABBER_DESTINATION='platform=iOS Simulator,id=<UUID>' tools/xcodebuild_cached.sh test-without-building
+  tools/xcodebuild_cached.sh verify-app /path/to/xabber.app [--simulator]
   tools/xcodebuild_cached.sh resolve
   tools/xcodebuild_cached.sh clean-cache
 USAGE
@@ -44,6 +49,9 @@ if [[ $# -gt 0 ]]; then
       action="$1"
       shift
       ;;
+    verify-app)
+      exec /usr/bin/python3 -B "$script_dir/xcode_test_guard.py" "$@"
+      ;;
     -h|--help|help)
       usage
       exit 0
@@ -53,6 +61,10 @@ fi
 
 if [[ "$action" != "clean-cache" ]]; then
   for arg in "$@"; do
+    if [[ "$arg" == "test" || "$arg" == "test-without-building" || "$arg" == "build-for-testing" ]]; then
+      echo "error: specify a single test action as the first argument" >&2
+      exit 64
+    fi
     if [[ "$arg" == "clean" ]]; then
       echo "error: use 'tools/xcodebuild_cached.sh clean-cache' for an explicit cache reset; routine builds must not pass 'clean'." >&2
       exit 64
@@ -102,23 +114,7 @@ case "$action" in
       build_args+=(-destination "$destination")
     fi
 
-    disable_account_autoconnect="${TEST_RUNNER_XABBER_DISABLE_ACCOUNT_AUTOCONNECT:-}"
-    isolated_storage="${TEST_RUNNER_XABBER_ISOLATED_STORAGE:-}"
-    if [[ ( "$action" == "test" || "$action" == "test-without-building" ) && ( -n "$disable_account_autoconnect" || -n "$isolated_storage" ) ]]; then
-      if [[ "$disable_account_autoconnect" != "1" || "$isolated_storage" != "1" ]]; then
-        echo "error: hosted isolated tests require both TEST_RUNNER_XABBER_DISABLE_ACCOUNT_AUTOCONNECT=1 and TEST_RUNNER_XABBER_ISOLATED_STORAGE=1." >&2
-        exit 64
-      fi
-
-      hosted_test_bundle_identifier="${XABBER_HOSTED_TEST_BUNDLE_IDENTIFIER:-xabber.ios.codex-hosted-tests}"
-      build_args+=(
-        "XABBER_APP_BUNDLE_IDENTIFIER=$hosted_test_bundle_identifier"
-        "XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER=$hosted_test_bundle_identifier.xabber-push-extension"
-      )
-      echo "  hosted test app: $hosted_test_bundle_identifier"
-    fi
-
-    xcodebuild "${build_args[@]}" "$action" "$@"
+    exec /usr/bin/python3 -B "$script_dir/xcode_test_guard.py" "$action" "${build_args[@]}" -- "$@"
     ;;
   *)
     echo "error: unsupported action '$action'" >&2

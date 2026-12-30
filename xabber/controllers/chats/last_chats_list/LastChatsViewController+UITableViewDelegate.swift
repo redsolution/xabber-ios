@@ -39,7 +39,7 @@ extension LastChatsViewController: UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, canFocusRowAt indexPath: IndexPath) -> Bool {
-        false
+        isShowingSearchResults && chatSearchResultsController.item(at: indexPath) != nil
     }
 
     func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
@@ -61,8 +61,8 @@ extension LastChatsViewController: UITableViewDelegate {
                     conversationType: conversationType
                 )
               ),
-              let mentionId = chat.mentionId,
-              mentionId.isNotEmpty else {
+              chat.hasUnreadMention,
+              let mentionId = chat.mentionId else {
             return nil
         }
 
@@ -125,7 +125,7 @@ extension LastChatsViewController: UITableViewDelegate {
                 bodyFingerprint: notification?.sourceBodyFingerprint,
                 sourceDate: sourceDate
             ),
-            highlight: false,
+            highlight: true,
             markReadOnVisible: true,
             source: .mentionNotification
         )

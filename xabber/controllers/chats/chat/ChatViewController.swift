@@ -218,6 +218,34 @@ struct ChatSearchPendingNavigation: Equatable {
     let scrollDirection: ChatViewController.ChatDirection
 }
 
+/// One check per chat appearance. A missed or interrupted check can resume
+/// on the next authenticated Groups transport, independently of keystrokes.
+@MainActor
+final class ChatMemberRefreshCheck {
+    static let delay = 3
+    private let due: Date
+    private var attemptedConnection: UInt64?
+    private var finished = false
+    var task: Task<Void, Never>?
+
+    init(openedAt: Date = Date()) {
+        due = openedAt.addingTimeInterval(TimeInterval(Self.delay))
+    }
+
+    func claim(at now: Date, connection: UInt64?, emptyQuery: Bool = false) -> Bool {
+        guard !finished, now >= due || emptyQuery,
+              let connection, attemptedConnection != connection else { return false }
+        attemptedConnection = connection
+        return true
+    }
+
+    func finish() {
+        finished = true
+    }
+
+    deinit { task?.cancel() }
+}
+
 enum ChatConnectionStatusTextPolicy {
     static var waitingForNetworkText: String {
         "Waiting for network...".localizeString(id: "waiting_for_network", arguments: [])
@@ -325,9 +353,9 @@ enum ChatOpenMessageRequestSource: String {
 
     var usesTransientHighlight: Bool {
         switch self {
-        case .voicePlayer, .composerReferencePreview, .composerEditPreview, .pinnedMessage, .mediaGallery:
+        case .mentionNotification, .voicePlayer, .composerReferencePreview, .composerEditPreview, .pinnedMessage, .mediaGallery:
             return true
-        case .mentionNotification, .pushNotification, .search, .external, .initialUnreadBoundary, .savedVisiblePosition, .directOpenAtMessage:
+        case .pushNotification, .search, .external, .initialUnreadBoundary, .savedVisiblePosition, .directOpenAtMessage:
             return false
         }
     }
@@ -484,9 +512,12 @@ enum ChatOpeningAlignmentPolicy: Equatable {
         else { self = .center }
     }
 
-    func relativeY(height: CGFloat, targetHeight: CGFloat, insets: UIEdgeInsets) -> CGFloat {
+    func relativeY(height: CGFloat, targetHeight: CGFloat, insets: UIEdgeInsets,
+                   source: ChatOpenMessageRequestSource? = nil) -> CGFloat {
         switch self {
         case .top: return insets.top
+        case .center where source == .mentionNotification:
+            return (height + insets.top - insets.bottom - targetHeight) / 2
         case .center: return ChatAnchorCenteringPolicy.viewportRelativeMinY(viewportHeight: height, targetHeight: targetHeight)
         case .bottom: return height - insets.bottom - targetHeight
         }
@@ -550,7 +581,7 @@ enum ChatInitialTargetFirstFramePolicy {
             ChatViewportAnchor(
                 primary: resolvedTargetPrimary,
                 viewportRelativeMinY: ChatOpeningAlignmentPolicy(request).relativeY(
-                    height: viewportHeight, targetHeight: targetHeight, insets: insets)
+                    height: viewportHeight, targetHeight: targetHeight, insets: insets, source: request?.source)
             )
         )
     }
@@ -1219,12 +1250,15 @@ enum ChatPinnedMessageBarHeightPolicy {
 }
 
 final class ChatPinnedMessagePanelView: UIControl {
+    static let horizontalInsets = 2 * ModernXabberInputView.edgeHorizontalInset
+
     enum Metrics {
         static let height = ChatPinnedMessageBarHeightPolicy.minimumHeight
         static let iconSize = NativeGlassBarStyle.iconSize
         static let unpinButtonSize = NativeGlassBarStyle.buttonSize
         static let horizontalSpacing = NativeGlassBarStyle.interItemSpacing
         static let verticalTextSpacing: CGFloat = 1
+        static let textInset: CGFloat = 4
     }
 
     let pinIconView: UIImageView = {
@@ -1327,8 +1361,8 @@ final class ChatPinnedMessagePanelView: UIControl {
 
             textStack.leadingAnchor.constraint(equalTo: pinIconView.trailingAnchor, constant: Metrics.horizontalSpacing),
             textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
-            textStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: Metrics.textInset),
+            textStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -Metrics.textInset),
 
             textTrailingToUnpin,
             unpinButton.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1760,6 +1794,7 @@ struct ChatReadVisiblePresentationReceiptHandoff: Equatable {
 
 final class ChatReadVisiblePresentationCoordinator {
     private let stateLock = NSLock()
+    private var presentationIDValue: UInt64 = 0
     private var generationValue: UInt64 = 0
     private var geometryGenerationValue: UInt64 = 0
     private var lifecycleStateValue:
@@ -1779,6 +1814,11 @@ final class ChatReadVisiblePresentationCoordinator {
 
     var generation: UInt64 {
         withStateLock { generationValue }
+    }
+
+    /// A suspended chat retains pending lookups, but a replaced chat cannot.
+    var presentationID: UInt64 {
+        withStateLock { presentationIDValue }
     }
 
     var hasPresentationReceipt: Bool {
@@ -2085,6 +2125,7 @@ final class ChatReadVisiblePresentationCoordinator {
 
     func invalidatePresentation() {
         withStateLock {
+            presentationIDValue &+= 1
             generationValue &+= 1
             geometryGenerationValue &+= 1
             lifecycleStateValue = .awaitingPresentationReceipt
@@ -2556,6 +2597,7 @@ class ChatViewController: MessagesViewController {
         
         var avatarUrl: String?
         var attributedAuthor: NSAttributedString? = nil
+        var linkPreviews: [ChatLinkPreview] = []
         var botKeyboards: [BotKeyboard] = []
         var botKeyboardReferencePrimaries: [String] = []
         var botKeyboardPreviewEnabled = false
@@ -2602,6 +2644,7 @@ class ChatViewController: MessagesViewController {
                 a.isUnresolvedLiveUnread == b.isUnresolvedLiveUnread &&
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
+                a.linkPreviews == b.linkPreviews &&
                 a.botKeyboards == b.botKeyboards &&
                 a.botKeyboardReferencePrimaries == b.botKeyboardReferencePrimaries &&
                 a.botKeyboardPreviewEnabled == b.botKeyboardPreviewEnabled &&
@@ -2646,6 +2689,7 @@ class ChatViewController: MessagesViewController {
     override var owner: String {
         didSet {
             guard owner != oldValue else { return }
+            resetMentionContext()
             if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
@@ -2658,6 +2702,7 @@ class ChatViewController: MessagesViewController {
     override var jid: String {
         didSet {
             guard jid != oldValue else { return }
+            resetMentionContext()
             if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
@@ -2669,6 +2714,7 @@ class ChatViewController: MessagesViewController {
     var conversationType: ClientSynchronizationManager.ConversationType = ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular {
         didSet {
             guard conversationType != oldValue else { return }
+            resetMentionContext()
             if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
@@ -2680,6 +2726,15 @@ class ChatViewController: MessagesViewController {
 
     private var stickerSelectionOwner: String? {
         [.regular, .group, .saved, .omemo].contains(conversationType) ? owner : nil
+    }
+
+    private func resetMentionContext() {
+        cancelMentionHighlight()
+        mentionMemberRefresh = nil
+        xabberInputView?.hideMentionSuggestions()
+        xabberInputView?.mentionConversationType = conversationType
+        xabberInputView?.groupMentionSenderRole = nil
+        xabberInputView?.groupMentionAllCapabilityGranted = false
     }
 
     var timelineInteractionState = ChatTimelineInteractionState()
@@ -2782,6 +2837,7 @@ class ChatViewController: MessagesViewController {
     var archiveOpeningWaitExpired = false
     var archiveOpeningSkeletonSuppressedForConversation: ChatTimelineConversationKey?
     var archiveExplicitLatestIntentID: UUID?
+    private var animatedScrollDownIntentID: UUID?
     var archiveDeferredLatestViewportApplyGeneration: UInt64?
     var archiveHistoryFailureFallbackRequestID: UUID?
     var archiveHistoryFailureFallbackIsVisible = false
@@ -2836,7 +2892,15 @@ class ChatViewController: MessagesViewController {
     /// tests. Shipping controllers do not install or compile this observer.
     internal var datasourceDidSetForTests: (([Datasource]) -> Void)?
 #endif
-    var datasourceSnapshot: ChatDatasourceSnapshot = .empty
+    var datasourceSnapshot: ChatDatasourceSnapshot = .empty {
+        didSet {
+            if let mentionHighlight, datasourceSnapshot.primaryIndex[mentionHighlight.primary] == nil {
+                cancelMentionHighlight()
+            }
+        }
+    }
+    var mentionHighlight: ChatMentionHighlight?
+    var pendingScrollMetadata: ChatScrollResidentMetadata?
     var scrollResidentMetadata: ChatScrollResidentMetadata = .empty
     var scrollResidentMetadataGeneration: UInt64 = 0
     internal let scrollFrameOperationCounter = ChatRenderOperationCounter(
@@ -2953,7 +3017,10 @@ class ChatViewController: MessagesViewController {
 
 // Pin message bar
     internal var groupProjectionObserver: ChatGroupProjectionObserver? = nil
-    internal var canonicalGroupProjectionState: ChatGroupProjectionState? = nil
+    internal var cachedMentionSnapshot: ComposerMentionSnapshot?
+    internal var canonicalGroupProjectionState: ChatGroupProjectionState? {
+        didSet { cachedMentionSnapshot = nil }
+    }
     internal var canonicalGroupChatPresenceState: GroupChatPresenceState? = nil
     internal var pinnedMessageId: BehaviorRelay<String?> = BehaviorRelay(value: nil)
     internal var canUnpinMessage: BehaviorRelay<Bool> = BehaviorRelay(value: false)
@@ -2995,6 +3062,7 @@ class ChatViewController: MessagesViewController {
     private(set) var composerForwardIntent: ForwardSendIntent = .forward
     internal var audioMessageSender: ChatAttachmentMediaMessageSending = AccountChatAttachmentMediaMessageSender()
     var inTypingMode: BehaviorRelay<Bool?> = BehaviorRelay(value: nil)
+    let spoilerReveals = ChatSpoilerReveals()
     var revealedSensitiveMediaPrimaries: Set<String> = Set<String>()
     
 // edit messages
@@ -3013,6 +3081,7 @@ class ChatViewController: MessagesViewController {
     var isTrustedDevicesBlockingPanelopen: Bool = false
     internal var omemoOptOutDecisionExecutor: ((OMEMO2OptOutPolicy.Decision, @escaping (Result<Void, Error>) -> Void) -> Void)?
     internal var isOMEMO2OptOutDecisionInFlight = false
+    internal var unavailableOMEMO2ProfileOwner: String?
     internal var omemoComposerSendAdmissionExecutor: ((ComposerMessagePayload, [String], @escaping (String) -> Void) -> Void)?
     internal var omemoComposerEditAdmissionExecutor: ((ComposerMessagePayload, String, @escaping (Bool) -> Void) -> Void)?
     internal var isComposerSendAdmissionInFlight = false
@@ -3092,7 +3161,7 @@ class ChatViewController: MessagesViewController {
     var isExecutingOpenMessageRequest: Bool = false
     var isMessageAnchorNavigationInFlight: Bool = false
     var searchAnchorNavigationWasScrollEnabled: Bool? = nil
-    var hasRequestedMentionUsersRefresh: Bool = false
+    var mentionMemberRefresh: ChatMemberRefreshCheck?
     internal var chatOpenTimingSession: ChatOpenTimingSession?
     private var chatOpenFirstFrameSignpost: ChatPerformanceSignposts.Interval?
     internal let chatOpenPerformanceTraceLifecycle =
@@ -3212,6 +3281,7 @@ class ChatViewController: MessagesViewController {
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = false
         defer {
             self.enqueuePendingNavigationTransitionReadStateRetryIfNeeded()
+            if !cancelled { self.reconcileMentionHighlight() }
         }
         guard !cancelled else {
             self.pendingNavigationTransitionWork.removeAll()
@@ -3343,6 +3413,7 @@ class ChatViewController: MessagesViewController {
                 self.finishUnavailableArchiveTargetPreparationIfNeeded()
                 self.refreshUnreadViewportControls()
                 self.refreshVisibleUnreadTints()
+                self.reconcileMentionHighlight()
             }
             self.refreshArchiveHistoryRecoveryPresentation()
             if !isVisible {
@@ -4593,6 +4664,9 @@ class ChatViewController: MessagesViewController {
     internal var defersTransientMessageHighlightAnimationForTests = false
     internal var transientMessageHighlightAnimationCompletionForTests:
         ((Bool) -> Void)?
+    internal var mentionHighlightSchedulerForTests: ((TimeInterval, @escaping () -> Void) -> Void)?
+    internal var mentionHighlightAnnouncementForTests: ((String) -> Void)?
+    internal var mentionHighlightReduceMotionForTests: Bool?
     internal var mentionReadOnVisibleSchedulingObserverForTests:
         ((ChatOpenMessageRequest) -> Void)?
 #endif
@@ -4837,6 +4911,7 @@ class ChatViewController: MessagesViewController {
     
     @objc
     internal func onScrollDownChatButtonTouchUpInside(_ sender: UIButton) {
+        let animated = !UIAccessibility.isReduceMotionEnabled
         switch self.scrollDownButtonTarget() {
         case .unreadBoundary(let boundaryId):
             let request = self.makeScrollDownUnreadBoundaryRequest(boundaryId: boundaryId)
@@ -4844,9 +4919,9 @@ class ChatViewController: MessagesViewController {
                 request,
                 hooks: ChatAnchorExecutionHooks(
                     direction: .down,
-                    animatedScroll: true,
+                    animatedScroll: animated,
                     onFailed: { [weak self] in
-                        self?.scrollToLatestFromScrollDownButton(animated: true)
+                        self?.scrollToLatestFromScrollDownButton(animated: animated)
                     },
                     onPositioned: { [weak self] in
                         self?.refreshUnreadViewportControls()
@@ -4854,7 +4929,7 @@ class ChatViewController: MessagesViewController {
                 )
             )
         case .latest:
-            self.scrollToLatestFromScrollDownButton(animated: true)
+            self.scrollToLatestFromScrollDownButton(animated: animated)
         }
     }
 
@@ -5116,13 +5191,15 @@ class ChatViewController: MessagesViewController {
         )
     }
 
-    internal func scrollToLatestTimeline(animated: Bool) {
+    internal func scrollToLatestTimeline(animated: Bool, fromScrollDownButton: Bool = false) {
         if !self.hasDirtyArchiveSyncHead,
            self.committedTimelineScope() != nil,
            self.timelineSession?.snapshot.state.isResidentAtLiveTail == true {
             self.finishLatestBottomScroll(animated: animated, consumePendingForceLatest: true)
         } else {
-            _ = self.submitArchiveEngineLatestTarget()
+            let submitted = self.submitArchiveEngineLatestTarget()
+            animatedScrollDownIntentID = submitted && fromScrollDownButton && animated
+                ? archiveExplicitLatestIntentID : nil
         }
         self.pendingForceLatestOpen = false
         self.pendingForceLatestOpenAnimated = false
@@ -5195,7 +5272,42 @@ class ChatViewController: MessagesViewController {
     internal func scrollToLatestFromScrollDownButton(animated: Bool) {
         unreadViewport.release()
         retainedMessageAnchor = nil
-        self.scrollToLatestTimeline(animated: animated)
+        self.scrollToLatestTimeline(animated: animated, fromScrollDownButton: true)
+    }
+
+    internal var hasPendingScrollDownTransition: Bool {
+        if let id = animatedScrollDownIntentID,
+           id == archiveWindowIntent?.id, id == archiveExplicitLatestIntentID {
+            return true
+        }
+        return pendingOpenMessageRequest?.source == .initialUnreadBoundary &&
+            activeAnchorExecutionHooks?.animatedScroll == true
+    }
+
+    // Disjoint archive windows have no continuous scroll range. Animate only the
+    // committed replacement so intermediate rows never drive paging or reads.
+    internal func takeScrollDownTransition(
+        request: ChatOpenMessageRequest?,
+        reduceMotion: Bool
+    ) -> CATransition? {
+        guard hasPendingScrollDownTransition, request == pendingOpenMessageRequest else { return nil }
+        if request == nil { animatedScrollDownIntentID = nil }
+        guard !reduceMotion else { return nil }
+        let transition = CATransition()
+        transition.type = .push
+        // In UIKit coordinates the previous rows move up and new rows enter below.
+        transition.subtype = .fromTop
+        transition.duration = 0.25
+        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        return transition
+    }
+
+    internal func animateCommittedScrollDown(request: ChatOpenMessageRequest?) {
+        guard let transition = takeScrollDownTransition(
+            request: request, reduceMotion: UIAccessibility.isReduceMotionEnabled
+        ), messagesCollectionView.window != nil,
+           !messagesCollectionView.isDragging, !datasource.isEmpty else { return }
+        messagesCollectionView.layer.add(transition, forKey: "chat.scrollDown")
     }
 
     internal func unreadMentionsNavigatorVisibleFrame() -> CGRect? {
@@ -5453,7 +5565,7 @@ class ChatViewController: MessagesViewController {
             return ((result << 5) &+ result) ^ Int(char)
         }
         
-        let index = abs(hash) % palettes.count
+        let index = Int(hash.magnitude % UInt(palettes.count))
         
         return palettes[index]
     }
@@ -5734,6 +5846,7 @@ class ChatViewController: MessagesViewController {
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
         refreshOpeningSkeletonLayout()
+        reconcileMentionHighlight()
         recordChatOpenTimingFirstMessagesVisibleIfPossible(
             reason: "viewDidLayoutSubviews",
             modeDescription: "layout"
@@ -6014,7 +6127,7 @@ class ChatViewController: MessagesViewController {
             cancellationCheckInterval: 16
         )
         timelineStoreSnapshotMappingToken = mappingToken
-        let mappingContext = captureDatasourceMappingContext()
+        let mappingContext = captureArchivePageContext()
         let presentationEpoch = timelineStorePresentationEpoch(
             mappingContext: mappingContext
         )
@@ -6174,10 +6287,10 @@ class ChatViewController: MessagesViewController {
         )
         let outgoingInsertions = insertedPrimaryIDs.intersection(
             snapshot.provisionalLocalOutgoingPrimaryIDs
-        )
+        ).subtracting(snapshot.sentCarbonPrimaryIDs)
         let introducesIncoming = !insertedPrimaryIDs.isDisjoint(
             with: snapshot.provisionalLiveIncomingPrimaryIDs
-        )
+        ) || !insertedPrimaryIDs.isDisjoint(with: snapshot.sentCarbonPrimaryIDs)
         let shouldAlignToNewest = !outgoingInsertions.isEmpty && (
             isNearBottom() || outgoingInsertions.contains { primary in
                 guard let item = snapshot.item(primary: primary) else { return false }
@@ -6234,6 +6347,7 @@ class ChatViewController: MessagesViewController {
             restoreAnchor: restoreAnchor,
             presentationOwner: .archiveEngine,
             presentationCommitMode: .atomicInitialFrame,
+            archiveUpdate: mappingResult.archiveUpdate,
             transactionCommitAuthorization: transactionCommitAuthorization,
             transactionCompletion: { [weak self, weak session] result in
                 guard let self else { return }
@@ -6494,6 +6608,7 @@ class ChatViewController: MessagesViewController {
             self.unreadMessagePositionId = nil
             self.unreadMentionItems = []
             self.unreadMentionsState = .empty
+            self.unreadMentionsNavigatorView.loading.cancel()
             self.isUnreadMentionNavigationInFlight = false
             self.pendingUnreadMentionNavigationRequest = nil
             self.currentUnreadMentionNotificationPrimary = nil
@@ -6850,10 +6965,12 @@ class ChatViewController: MessagesViewController {
         topPanelHeightConstraint.priority = .defaultHigh
         topPanelHeightConstraint.isActive = true
         floatingBubblesStackView.addArrangedSubview(pinnedMessageBubbleView)
-        let legacyHorizontalPadding: CGFloat = 24
         if let sharedAudioPlayerPanel {
             floatingBubblesStackView.addArrangedSubview(sharedAudioPlayerPanel)
-            sharedAudioPlayerPanel.widthAnchor.constraint(equalTo: floatingBubblesStackView.widthAnchor, constant: -legacyHorizontalPadding).isActive = true
+            NSLayoutConstraint.activate([
+                sharedAudioPlayerPanel.leadingAnchor.constraint(equalTo: pinnedMessageBubbleView.leadingAnchor),
+                sharedAudioPlayerPanel.trailingAnchor.constraint(equalTo: pinnedMessageBubbleView.trailingAnchor)
+            ])
             sharedAudioPlayerHeightConstraint = sharedAudioPlayerPanel.heightAnchor.constraint(equalToConstant: AudioPlayerBarView.Metrics.height)
             sharedAudioPlayerHeightConstraint?.isActive = true
         }
@@ -6868,7 +6985,11 @@ class ChatViewController: MessagesViewController {
             floatingBubblesStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             floatingBubblesStackView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topPanelHostView.widthAnchor.constraint(equalTo: floatingBubblesStackView.widthAnchor),
-            pinnedMessageBubbleView.widthAnchor.constraint(equalTo: floatingBubblesStackView.widthAnchor, constant: -legacyHorizontalPadding)
+            pinnedMessageBubbleView.centerXAnchor.constraint(equalTo: floatingBubblesStackView.centerXAnchor),
+            pinnedMessageBubbleView.widthAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.widthAnchor,
+                constant: -ChatPinnedMessagePanelView.horizontalInsets
+            )
         ])
     }
 
@@ -7335,14 +7456,8 @@ class ChatViewController: MessagesViewController {
             self?.onSearchPanelOpenCalendar()
         }
         self.xabberInputView.searchPanel.onCancelCallback = nil
-        self.xabberInputView.mentionCandidatesProvider = { [weak self] query in
-            self?.mentionCandidates(for: query) ?? []
-        }
-        self.xabberInputView.mentionAllCandidateProvider = { [weak self] query in
-            self?.mentionAllCandidate(for: query)
-        }
-        self.xabberInputView.mentionMembersCountProvider = { [weak self] in
-            self?.currentMentionMembersCount() ?? 0
+        self.xabberInputView.mentionSnapshotProvider = { [weak self] in
+            self?.mentionSnapshot
         }
         self.xabberInputView.mentionUsersReloadHandler = { [weak self] in
             self?.requestMentionUsersIfNeeded()
@@ -7366,126 +7481,79 @@ class ChatViewController: MessagesViewController {
         self.xabberInputView.searchPanel.onChangeViewStateCallback = nil
         self.xabberInputView.searchPanel.onCalendarCallback = nil
         self.xabberInputView.searchPanel.onCancelCallback = nil
-        self.xabberInputView.mentionCandidatesProvider = nil
-        self.xabberInputView.mentionAllCandidateProvider = nil
-        self.xabberInputView.mentionMembersCountProvider = nil
+        self.xabberInputView.hideMentionSuggestions()
+        self.xabberInputView.mentionSnapshotProvider = nil
         self.xabberInputView.mentionUsersReloadHandler = nil
         self.xabberInputView.groupMentionSenderRole = nil
         self.xabberInputView.groupMentionAllCapabilityGranted = false
     }
 
     internal func mentionAllCandidate(for query: String) -> ComposerMentionCandidate? {
-        guard conversationType == .group else { return nil }
-        let normalizedQuery = normalizeMentionSearchValue(query)
-        guard "all".hasPrefix(normalizedQuery) else { return nil }
-        return ComposerMentionCandidate.mentionAll(groupJID: self.jid)
+        mentionSnapshot?.allCandidate(for: query)
     }
 
     internal func mentionCandidates(for query: String) -> [ComposerMentionCandidate] {
-        guard self.conversationType == .group else { return [] }
-        do {
-            let items = try self.canonicalMentionMembers()
-
-            let normalizedQuery = self.normalizeMentionSearchValue(query)
-            let filtered = items.filter { item in
-                guard item.id.isNotEmpty else { return false }
-                if normalizedQuery.isEmpty { return true }
-                let nickname = self.normalizeMentionSearchValue(item.nickname ?? "")
-                let jid = self.normalizeMentionSearchValue(item.jid ?? "")
-                let username = self.normalizeMentionSearchValue(
-                    item.jid?.split(separator: "@").first.map(String.init) ?? ""
-                )
-                return nickname.contains(normalizedQuery) || jid.contains(normalizedQuery) || username.contains(normalizedQuery)
-            }
-
-            var seenMemberIds: Set<String> = []
-
-            return filtered
-                .map { item in
-                    let jid = item.jid ?? ""
-                    let storedNickname = item.nickname ?? ""
-                    let nickname = storedNickname.isEmpty
-                        ? (jid.split(separator: "@").first.map(String.init) ?? item.id)
-                        : storedNickname
-                    guard nickname.isNotEmpty || jid.isNotEmpty else {
-                        return nil
-                    }
-                    guard seenMemberIds.insert(item.id).inserted else {
-                        return nil
-                    }
-                    let uri = "xmpp:\(self.jid)?members;id=\(item.id)"
-                    return ComposerMentionCandidate(
-                        memberId: item.id,
-                        nickname: nickname,
-                        uri: uri,
-                        node: nil,
-                        jid: jid.isEmpty ? nil : jid,
-                        secondaryText: jid.isEmpty ? item.id : jid
-                    )
-                }
-                .compactMap { $0 }
-                .sorted(by: { lhs, rhs in
-                    let lhsPrefix = self.normalizeMentionSearchValue(lhs.nickname).hasPrefix(normalizedQuery)
-                    let rhsPrefix = self.normalizeMentionSearchValue(rhs.nickname).hasPrefix(normalizedQuery)
-                    if lhsPrefix != rhsPrefix {
-                        return lhsPrefix && !rhsPrefix
-                    }
-                    return lhs.nickname.localizedCaseInsensitiveCompare(rhs.nickname) == .orderedAscending
-                })
-        } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-            return []
-        }
-    }
-
-    internal func currentMentionMembersCount() -> Int {
-        guard self.conversationType == .group else { return 0 }
-        do {
-            return try self.canonicalMentionMembers().count
-        } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-            return 0
-        }
-    }
-
-    internal func canonicalMentionMembers() throws -> [GroupMember] {
-        try GroupRepository(realm: WRealm.safe())
-            .projection(owner: owner, groupJID: jid)
-            .state
-            .members
+        mentionSnapshot?.memberCandidates(for: query) ?? []
     }
 
     internal func requestMentionUsersIfNeeded() {
-        guard conversationType == .group,
-              !hasRequestedMentionUsersRefresh,
-              let account = AccountManager.shared.find(for: owner) else {
-            return
-        }
-        hasRequestedMentionUsersRefresh = true
-        Task { [weak self, weak account] in
-            guard let self, let account else { return }
+        guard mentionGroupState?.members.isEmpty == true else { return }
+        checkMentionMembers(emptyQuery: true)
+    }
+
+    internal func checkMentionMembers(emptyQuery: Bool = false) {
+        guard let check = mentionMemberRefresh, canReadGroupMentions,
+              let state = mentionGroupState, state.isActive,
+              let account = AccountManager.shared.find(for: owner),
+              let generation = account.groupchatService.membersTransportGeneration,
+              check.claim(at: Date(), connection: generation, emptyQuery: emptyQuery) else { return }
+        let requestedOwner = owner
+        let requestedGroup = jid
+        let primary = state.groupPrimary
+        check.task = Task { [weak self, weak account, weak check] in
+            guard let account, check != nil, !Task.isCancelled else { return }
             do {
+                guard try GroupRepository(realm: WRealm.safe()).needsMemberRefresh(
+                    owner: requestedOwner, groupJID: requestedGroup
+                ) else {
+                    check?.finish()
+                    return
+                }
                 let members = try await account.groupchatService.refreshMembers(
-                    groupJID: self.jid
+                    groupJID: requestedGroup
                 )
-                try GroupRepository(realm: WRealm.safe()).replaceMembers(
-                    members,
-                    owner: self.owner,
-                    groupJID: self.jid
+                guard let self, let check,
+                      AccountManager.shared.find(for: requestedOwner) === account,
+                      account.groupchatService.membersTransportGeneration == generation else { return }
+                try self.applyMentionMemberRefresh(
+                    members, for: check, primary: primary, repository: GroupRepository(realm: WRealm.safe())
                 )
+            } catch is CancellationError {
+                return
             } catch {
-                self.hasRequestedMentionUsersRefresh = false
                 DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
             }
         }
     }
 
-    private func normalizeMentionSearchValue(_ value: String) -> String {
-        value
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    internal func applyMentionMemberRefresh(
+        _ members: [GroupMember], for check: ChatMemberRefreshCheck, primary: String?, repository: GroupRepository
+    ) throws {
+        guard mentionMemberRefresh === check, canReadGroupMentions, let current = mentionGroupState,
+              current.groupPrimary == primary, current.isActive else { return }
+        // Another consumer of the same IQ may already have applied it.
+        if try repository.needsMemberRefresh(owner: owner, groupJID: jid) {
+            let memberID = CanonicalGroupSelfIdentity.resolve(
+                existingMemberID: current.selfMemberID, ownerJID: owner, members: members
+            )
+            let reconciled = CanonicalGroupSelfIdentity.attachingOwnerJID(
+                to: members, selfMemberID: memberID, ownerJID: owner
+            )
+            try repository.replaceMembers(reconciled, owner: owner, groupJID: jid)
+        }
+        check.finish()
     }
-    
+
     override func shouldChangeFrame() {
         super.shouldChangeFrame()
         if previousFrame == self.view.bounds {
@@ -7706,6 +7774,7 @@ class ChatViewController: MessagesViewController {
     
     private func unsubscribe() {
         NotifyManager.shared.currentDialog = nil
+        self.mentionMemberRefresh = nil
         self.groupProjectionObserver?.invalidate()
         self.groupProjectionObserver = nil
         self.canonicalGroupProjectionState = nil
@@ -8793,6 +8862,8 @@ class ChatViewController: MessagesViewController {
             return
         }
         self.didRunNavigationDisappearanceCleanup = true
+        // Capture pending edits before observation and the input view are torn down.
+        self.persistComposerDraft()
         self.didScheduleNavigationDisappearanceCleanup = false
         self.didCancelNavigationDisappearanceTransition = false
         self.flushPendingScrollWork()
@@ -9375,6 +9446,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        defer { reconcileMentionHighlight() }
         if datasource.contains(where: { row in
             if case .call = row.kind { return row.callRecording == nil }
             return false
@@ -9465,6 +9537,8 @@ class ChatViewController: MessagesViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelMentionHighlight()
+        xabberInputView?.hideMentionSuggestions()
         dataStoragePreloader.cancelAll()
         self.pauseArchiveAutomaticRecovery()
         self.didCancelNavigationDisappearanceTransition = false
@@ -9582,6 +9656,9 @@ class ChatViewController: MessagesViewController {
         self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
         self.ordinaryStackedFirstFramePreparation = nil
+        self.unreadMentionsNavigatorView.loading.cancel()
+        self.isUnreadMentionNavigationInFlight = false
+        self.pendingUnreadMentionNavigationRequest = nil
         self.claimedUnreadMentionBadgeNotificationPrimary = nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionBadgeOpenResolutionObserverForTests = nil
@@ -9596,6 +9673,9 @@ class ChatViewController: MessagesViewController {
         self.transientMessageHighlightCellProviderForTests = nil
         self.defersTransientMessageHighlightAnimationForTests = false
         self.transientMessageHighlightAnimationCompletionForTests = nil
+        self.mentionHighlightSchedulerForTests = nil
+        self.mentionHighlightAnnouncementForTests = nil
+        self.mentionHighlightReduceMotionForTests = nil
         self.mentionReadOnVisibleSchedulingObserverForTests = nil
 #endif
 
@@ -9896,7 +9976,7 @@ extension ChatViewController {
                 return descriptor
             }
         }
-        return voiceMessageDescriptorFromRealm(referencePrimary: referencePrimary, containerPrimary: nil, sentDate: Date.distantPast)
+        return voiceLookup.resolve(referencePrimary: referencePrimary, containerPrimary: nil, sentDate: .distantPast)
     }
 
     internal func visibleVoiceMessageDescriptors() -> [VoiceMessageDescriptor] {
@@ -9928,7 +10008,48 @@ extension ChatViewController {
         ).descriptors.first
     }
 
+    // Taps must recheck the latest cache and account binding even if an
+    // earlier scroll snapshot has already resolved this attachment.
+    private var voiceLookup: ChatVoiceDescriptorLookup {
+        ChatVoiceDescriptorLookup(owner: owner, jid: jid, conversationType: conversationType)
+    }
+
     internal func voiceMessageDescriptor(
+        audio: AudioAttachment,
+        containerPrimary: String,
+        sentDate: Date
+    ) -> VoiceMessageDescriptor? {
+        voiceLookup.descriptor(audio: audio, containerPrimary: containerPrimary, sentDate: sentDate)
+    }
+}
+
+/// One synchronous mapping pass or user action. The Realm never leaves its
+/// originating thread. Only value descriptors are published to the viewport.
+final class ChatVoiceDescriptorLookup {
+    private let owner: String
+    private let jid: String
+    private let conversationType: ClientSynchronizationManager.ConversationType
+    private let openRealm: () throws -> Realm
+    private lazy var realm: Realm? = {
+        do {
+            let realm = try openRealm()
+            if !realm.isInWriteTransaction { realm.refresh() }
+            return realm
+        } catch {
+            DDLogDebug("ChatVoiceDescriptorLookup: \(error.localizedDescription)")
+            return nil
+        }
+    }()
+
+    init(owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType,
+         openRealm: @escaping () throws -> Realm = { try WRealm.safe() }) {
+        self.owner = owner
+        self.jid = jid
+        self.conversationType = conversationType
+        self.openRealm = openRealm
+    }
+
+    func descriptor(
         audio: AudioAttachment,
         containerPrimary: String,
         sentDate: Date
@@ -9945,7 +10066,7 @@ extension ChatViewController {
             encryptedAttachment: audio.encryptedAttachment,
             owner: owner
         )
-        return voiceMessageDescriptorFromRealm(
+        return resolve(
             referencePrimary: audio.primary,
             containerPrimary: containerPrimary,
             sentDate: sentDate,
@@ -9953,7 +10074,7 @@ extension ChatViewController {
         )
     }
 
-    private func voiceMessageDescriptorFromRealm(
+    fileprivate func resolve(
         referencePrimary: String,
         containerPrimary: String?,
         sentDate: Date,
@@ -9966,36 +10087,31 @@ extension ChatViewController {
             }
             return value
         }
-        do {
-            let realm = try WRealm.safe()
-            guard !realm.isInWriteTransaction else { return nil }
-            realm.refresh()
-            guard let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) else {
-                return fallback
-            }
-            guard reference.owner == owner, reference.jid == jid, reference.conversationType == conversationType else { return nil }
-            let attachment = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
-            let authenticatedCacheIdentity = reference.metadata?["authenticated-media-cache-identity"] as? String
-            let authenticatedLocal = attachment.state == .encrypted && authenticatedCacheIdentity == attachment.cacheIdentity && reference.isDownloaded && reference.decodedUrl?.isFileURL == true
-            let decodedURL = attachment.requiresAuthentication ? (authenticatedLocal ? reference.decodedUrl : nil) : (reference.decodedUrl ?? fallback?.decodedURL)
-            let downloaded = attachment.requiresAuthentication ? authenticatedLocal : (reference.isDownloaded || decodedURL != nil || fallback?.downloaded == true)
-            return VoiceMessageDescriptor(
-                referencePrimary: reference.primary,
-                containerMessagePrimary: containerPrimary ?? reference.messageId,
-                remoteURL: reference.downloadUrl,
-                decodedURL: decodedURL,
-                duration: TimeInterval(reference.duration ?? Int(fallback?.duration ?? 0)),
-                downloaded: downloaded,
-                pcm: reference.meteringLevels ?? fallback?.pcm ?? [],
-                sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate,
-                encryptedAttachment: attachment.requiresAuthentication ? attachment : nil,
-                authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity,
-                owner: reference.owner
-            )
-        } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
+        guard let realm else { return fallback }
+        guard !realm.isInWriteTransaction else { return nil }
+        guard let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) else {
             return fallback
         }
+        guard reference.owner == owner, reference.jid == jid, reference.conversationType == conversationType else { return nil }
+        let metadata = reference.metadata
+        let attachment = ChatEncryptedAttachmentDescriptor(metadata: metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+        let authenticatedCacheIdentity = metadata?["authenticated-media-cache-identity"] as? String
+        let authenticatedLocal = attachment.state == .encrypted && authenticatedCacheIdentity == attachment.cacheIdentity && reference.isDownloaded && reference.decodedUrl?.isFileURL == true
+        let decodedURL = attachment.requiresAuthentication ? (authenticatedLocal ? reference.decodedUrl : nil) : (reference.decodedUrl ?? fallback?.decodedURL)
+        let downloaded = attachment.requiresAuthentication ? authenticatedLocal : (reference.isDownloaded || decodedURL != nil || fallback?.downloaded == true)
+        return VoiceMessageDescriptor(
+            referencePrimary: reference.primary,
+            containerMessagePrimary: containerPrimary ?? reference.messageId,
+            remoteURL: reference.downloadUrl,
+            decodedURL: decodedURL,
+            duration: TimeInterval(reference.duration ?? Int(fallback?.duration ?? 0)),
+            downloaded: downloaded,
+            pcm: reference.meteringLevels ?? fallback?.pcm ?? [],
+            sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate,
+            encryptedAttachment: attachment.requiresAuthentication ? attachment : nil,
+            authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity,
+            owner: reference.owner
+        )
     }
 }
 
@@ -10136,6 +10252,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         // the successful anchor terminal and navigation release.
         self.initialTargetFirstFrameContext = nil
         self.isPreparingStackedNavigationPresentation = false
+        reconcileMentionHighlight()
         refreshUnreadViewportControls()
         let deferredPostProtectionDrain =
             self.deferUntilNavigationTransitionCompletesIfNeeded { [weak self] in
@@ -10186,6 +10303,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     func cancelStackedNavigationPresentationPreparation() {
+        cancelMentionHighlight()
         discardOpeningSkeleton()
         self.pauseArchiveAutomaticRecovery()
         if self.archivePreparedOpenIntent != nil {

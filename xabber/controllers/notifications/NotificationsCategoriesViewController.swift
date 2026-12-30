@@ -22,7 +22,9 @@ class NotificationsCategoriesViewController: BaseViewController {
     private var selectedFilter: NotificationsListViewController.Filter = .all
     private let allowsCategoryRowFocus = false
 
-    var filterDelegate: NotificationsControllerFilterProtocol? = nil
+    var filterDelegate: NotificationsControllerFilterProtocol? {
+        didSet { if isViewLoaded { subscribe() } }
+    }
     var leftMenuDelegate: LeftMenuSelectRootScreenDelegate? = nil
 
     internal let tableView: UITableView = {
@@ -49,7 +51,7 @@ class NotificationsCategoriesViewController: BaseViewController {
                     realm: realm,
                     owners: owners,
                     filter: .all,
-                    filterAccount: nil,
+                    filterAccount: (filterDelegate as? NotificationsListViewController)?.filterAccount.value,
                     headerBuilder: { _ in nil },
                     listMapper: { _, _ in [] }
                 )
@@ -72,18 +74,21 @@ class NotificationsCategoriesViewController: BaseViewController {
         do {
             let realm = try WRealm.safe()
             let accounts = realm.objects(AccountStorageItem.self).filter("enabled == true")
-            Observable.collection(from: accounts).subscribe { results in
+            let notifications = realm.objects(NotificationStorageItem.self).filter("shouldShow == true")
+            let account = (filterDelegate as? NotificationsListViewController)?.filterAccount.asObservable()
+                ?? Observable<String?>.just(nil)
+            Observable.combineLatest(
+                Observable.collection(from: accounts),
+                Observable.collection(from: realm.objects(XMPPNotificationsManagerStorageItem.self), keyPaths: ["node"]),
+                Observable.collection(from: notifications),
+                account.distinctUntilChanged()
+            )
+            .subscribe(onNext: { [weak self] _ in
+                guard let self else { return }
                 self.loadDatasource()
                 self.tableView.reloadData()
                 self.selectFilter(self.selectedFilter, animated: false, notify: false)
-            } onError: { _ in
-                
-            } onCompleted: {
-                
-            } onDisposed: {
-                
-            }.disposed(by: self.bag)
-
+            }).disposed(by: bag)
         } catch {
             DDLogDebug("NotificationsCategoriesViewController: \(#function). \(error.localizedDescription)")
         }

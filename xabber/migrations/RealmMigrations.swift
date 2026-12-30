@@ -47,7 +47,9 @@ enum XabberRealmSchema {
     /// Schema 37 introduces scoped correction checkpoints and their journal.
     /// Schema 38 stores the last accepted sync message and pending first-page proof.
     /// Schema 39 records the provenance of new uploads. Historical gallery entries carry no receipt.
-    static let current: UInt64 = 39
+    /// Schema 40 adds optional formatting. Existing drafts continue to load as plain text.
+    /// Schema 41 adds an empty logout journal. No existing account implies a pending deletion.
+    static let current: UInt64 = 41
 }
 
 

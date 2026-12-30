@@ -141,6 +141,7 @@ extension ChatViewController {
                 guard let affected = notification.userInfo?["conversations"] as? Set<ArchiveConversationKey> else { return }
                 self?.refreshSearchAfterRewrite(affected: affected)
             }).disposed(by: bag)
+        self.mentionMemberRefresh = nil
         self.groupProjectionObserver?.invalidate()
         self.groupProjectionObserver = nil
         self.canonicalGroupProjectionState = nil
@@ -348,7 +349,11 @@ extension ChatViewController {
             .objects(LastChatsStorageItem.self)
             .filter("jid == %@ AND owner == %@ AND conversationType_ == %@", self.jid, self.owner, self.conversationType.rawValue)
         if let chat = lastChatsObservedCollection.first {
-            self.xabberInputView.setComposerText(chat.draftMessage)
+            if let body = chat.draftMessage, let draft = ComposerDecorationDraft.decode(chat.draftFormatting, body: body) {
+                self.xabberInputView.setComposerBody(body, references: draft.projected(onto: body))
+            } else {
+                self.xabberInputView.setComposerText(chat.draftMessage)
+            }
             self.xabberInputView.textViewDidChange(force: true)
 
             self.updateContentByLastChatInstance(chat)
@@ -498,28 +503,55 @@ extension ChatViewController {
         let repository = GroupRepository(realm: try WRealm.safe())
         groupProjectionObserver?.invalidate()
         groupProjectionObserver = observer
+        let check = ChatMemberRefreshCheck()
+        mentionMemberRefresh = check
+        Observable<Int>.timer(.seconds(ChatMemberRefreshCheck.delay), scheduler: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self, weak check] _ in
+                guard let self, let check, self.mentionMemberRefresh === check else { return }
+                self.checkMentionMembers()
+            }).disposed(by: bag)
+        NotificationCenter.default.rx.notification(GroupchatService.transportDidPrepare)
+            .observe(on: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self, weak check] notification in
+                guard let self, let check, self.mentionMemberRefresh === check,
+                      let service = notification.object as? GroupchatService,
+                      AccountManager.shared.find(for: self.owner)?.groupchatService === service else { return }
+                self.checkMentionMembers()
+            }).disposed(by: bag)
         do {
             try observer.observe(
                 repository: repository,
                 owner: owner,
                 groupJID: jid
-            ) { [weak self] state in
-                guard let self else { return }
-                let applyState = { [weak self] in
-                    guard let self else { return }
+            ) { [weak self, weak observer] state in
+                let applyState = { [weak self, weak observer] in
+                    guard let self, let observer, self.groupProjectionObserver === observer,
+                          self.conversationType == .group,
+                          state.groupPrimary == GroupStorageKey.groupPrimary(owner: self.owner, groupJID: self.jid)
+                    else { return }
                     let previousState = self.canonicalGroupProjectionState
                     self.canonicalGroupProjectionState = state
+                    if previousState?.selfMemberID != state.selfMemberID ||
+                        previousState?.privacy != state.privacy || previousState?.members != state.members {
+                        self.refreshGroupMentionColors()
+                    }
                     self.applyCanonicalGroupNavbarStatus(state)
-                    self.xabberInputView.groupMentionSenderRole = state.selfMember?.role
+                    if self.canComposeGroupMentions {
+                        self.xabberInputView.groupMentionSenderRole = state.selfMember?.role
+                    } else {
+                        self.xabberInputView.groupMentionSenderRole = nil
+                    }
                     self.xabberInputView.groupMentionAllCapabilityGranted = false
-                    if previousState?.members != state.members {
-                        self.hasRequestedMentionUsersRefresh = false
+                    if previousState != state {
+                        self.checkMentionMembers()
                         self.xabberInputView.refreshMentionSuggestions()
+                        (self.chatAttachmentFlowCoordinator as? ChatAttachmentFlowCoordinator)?
+                            .pickerViewController?.refreshMentionSuggestions()
                     }
                     if previousState != nil,
                        previousState?.selfMemberID != state.selfMemberID ||
                         previousState?.members != state.members {
-                        _ = self.timelineSession?.refreshUnreadMetadata()
+                        self.timelineSession?.requestUnreadMetadataRefresh()
                     }
                     self.rebuildUnreadMentionItems()
                     self.refreshUnreadMentionsNavigatorState(animated: true)
@@ -549,6 +581,7 @@ extension ChatViewController {
                 }
             }
         } catch {
+            mentionMemberRefresh = nil
             groupProjectionObserver = nil
             throw error
         }

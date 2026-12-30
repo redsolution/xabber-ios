@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import XMPPFramework
+import RealmSwift
 @testable import xabber
 
 @MainActor
@@ -101,6 +102,118 @@ final class ScheduledComposerSubmissionTests: XCTestCase {
         XCTAssertTrue(accepted)
         XCTAssertEqual(service.listRequests, 1)
         XCTAssertEqual(service.preparedSubmissions, 1)
+    }
+
+    func testScheduledGroupCaptionChecksUploadedFilesAndReconcilesAnUncertainReply() throws {
+        let service = ScheduleService()
+        service.losePreparedReply = true
+        let context = ChatAttachmentFlowContext(owner: "second@example.com", jid: "room@example.com",
+            conversationType: .group, forwardedMessageIds: [])
+        let text = NSMutableAttributedString(string: "😀 & @Anna")
+        text.addAttribute(.composerMention, value: ComposerMentionEntity(memberId: "anna", nickname: "@Anna",
+            uri: "xmpp:\(context.jid)?members;id=anna", node: nil, jid: nil), range: NSRange(location: 5, length: 5))
+        let caption = ChatAttachmentCaptionState(attributedText: text,
+            groupPrimary: GroupStorageKey.groupPrimary(owner: context.owner, groupJID: context.jid), senderRole: .member)
+        let file = makeUploadedFile(owner: context.owner, jid: context.jid)
+        file.conversationType = .group
+        var accepted = false
+        ChatScheduledMessageSendCoordinator(service: service).scheduleAttachments(
+            [file], caption: caption, context: context, deliverAt: Date().addingTimeInterval(3600)
+        ) { result in if case .success = result { accepted = true } }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(service.listRequests, 1)
+        XCTAssertEqual(service.preparedSubmissions, 1)
+        let message = try XCTUnwrap(service.preparedRequest?.payload)
+        XCTAssertEqual(GroupMessageMentionsCodec.decode(from: message), .members(["anna"]))
+        let content = try XCTUnwrap(ScheduledMessageContent.read(messageXML: message.xmlString,
+            owner: context.owner, conversation: context.jid))
+        XCTAssertEqual(content.attachments.count, 1)
+        XCTAssertEqual(content.body, text.string)
+        XCTAssertEqual(content.references.first { $0.kind == .mention }?.range, NSRange(location: 5, length: 5))
+    }
+
+    func testGroupAttachmentRetryChecksPreviousOriginAfterLostReplyAndFailedList() {
+        let context = ChatAttachmentFlowContext(owner: "second@example.com", jid: "room@example.com",
+            conversationType: .group, forwardedMessageIds: [])
+        for (failedList, changedCaption, changedFile) in [(true, false, false), (true, true, false), (false, false, true)] {
+            let service = ScheduleService()
+            service.losePreparedReply = true
+            service.failNextList = failedList
+            service.emptyNextList = !failedList
+            let coordinator = ChatScheduledMessageSendCoordinator(service: service)
+            let date = Date().addingTimeInterval(3600)
+            let file = makeUploadedFile(owner: context.owner, jid: context.jid)
+            file.conversationType = .group
+            var outcomes: [Bool] = []
+            for attempt in 0...1 {
+                let body = attempt == 1 && changedCaption ? "edited" : "original"
+                if attempt == 1 && changedFile { file.metadata?["uri"] = "https://files.example.com/replaced.pdf" }
+                coordinator.scheduleAttachments([file], caption: .init(rawText: body), context: context, deliverAt: date) {
+                    if case .success = $0 { outcomes.append(true) } else { outcomes.append(false) }
+                }
+            }
+            XCTAssertEqual(service.listRequests, 2)
+            XCTAssertEqual(service.preparedSubmissions, 1)
+            XCTAssertEqual(outcomes, [false, !changedCaption && !changedFile])
+        }
+    }
+
+    func testScheduledAttachmentReplyCountsEscapedPrefixOnceAndKeepsNestedRecipientsSeparate() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: name)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let context = ChatAttachmentFlowContext(owner: "second@example.com", jid: "room@example.com",
+            conversationType: .group, forwardedMessageIds: ["donor"], forwardIntent: .reply)
+        let row = MessageStorageItem()
+        row.primary = "donor"
+        row.owner = context.owner
+        row.opponent = context.jid
+        row.messageId = "source"
+        row.conversationType = .group
+        let stanza = MessageStanzaStorageItem()
+        stanza.set(row.messageId, for: context.owner, with: """
+          <message xmlns='jabber:client' from='\(context.jid)' to='\(context.owner)' type='chat' id='source'>
+            <body>Donor &amp; 😺</body>
+            <mentions xmlns='https://xabber.com/protocol/groups'><user id='donor-recipient'/></mentions>
+          </message>
+          """, at: row.sentDate, primary: row.primary)
+        try realm.write { realm.add(row); realm.add(stanza) }
+        let text = NSMutableAttributedString(string: "😀 & @Anna")
+        text.addAttribute(.composerMention, value: ComposerMentionEntity(memberId: "anna", nickname: "@Anna",
+            uri: "xmpp:\(context.jid)?members;id=anna", node: nil, jid: nil), range: NSRange(location: 5, length: 5))
+        let caption = ChatAttachmentCaptionState(attributedText: text,
+            groupPrimary: GroupStorageKey.groupPrimary(owner: context.owner, groupJID: context.jid), senderRole: .member)
+        let file = makeUploadedFile(owner: context.owner, jid: context.jid)
+        file.conversationType = .group
+        let service = ScheduleService()
+        ChatScheduledMessageSendCoordinator(service: service).scheduleAttachments(
+            [file], caption: caption, context: context, deliverAt: Date().addingTimeInterval(3600)
+        ) { if case .failure(let error) = $0 { XCTFail("Unexpected scheduling error \(error)") } }
+        let packet = try XCTUnwrap(service.preparedRequest?.payload)
+        XCTAssertEqual(GroupMessageMentionsCodec.decode(from: packet), .members(["anna"]))
+        XCTAssertEqual(admittedInlineForwardReferences(in: packet).count, 1, packet.xmlString)
+        let wire = try XCTUnwrap(packet.elements(forName: "reference").first { getReferenceType($0) == "mention" })
+        let prefix = try XCTUnwrap(packet.body?.components(separatedBy: "@Anna").first)
+        XCTAssertEqual(wire.attributeIntegerValue(forName: "begin"), prefix.xmlEscaping(reverse: false).unicodeScalars.count)
+        let edit = try XCTUnwrap(ScheduledMentionEdit(caption: .init(rawText: "New caption"), context: context))
+        let edited = try XCTUnwrap(ScheduledMessageContent.edited(packet, body: "New caption",
+            retainedAttachmentIDs: nil, addedAttachmentXML: [], conversationType: .group, mentions: edit))
+        XCTAssertEqual(admittedInlineForwardReferences(in: edited).count, 1, edited.xmlString)
+        XCTAssertEqual(GroupMessageMentionsCodec.decode(from: edited), .absent)
+        XCTAssertTrue(edited.xmlString.contains("file-sharing"))
+    }
+
+    func testRevokedMentionAllDoesNotSubmitOrClearTheScheduledDraft() {
+        let (controller, service) = makeController()
+        controller.conversationType = .group
+        controller.xabberInputView.setComposerText("Everyone")
+        let payload = ComposerMessagePayload(body: "Everyone", references: [],
+            groupMentionIntent: .all, groupMentionSenderRole: .admin)
+        controller.sendScheduledMessage(payload: payload, deliverAt: Date().addingTimeInterval(3600))
+        XCTAssertTrue(service.requests.isEmpty)
+        XCTAssertEqual(controller.xabberInputView.currentPayload().body, "Everyone")
+        XCTAssertFalse(controller.isComposerSendAdmissionInFlight)
     }
 
     func testNativeScheduledComposerPreservesMemberMentionIntent() {
@@ -229,6 +342,8 @@ final class ScheduledComposerSubmissionTests: XCTestCase {
 }
 
 private final class ScheduleService: ChatScheduledMessageServicing {
+    var failNextList = false
+    var emptyNextList = false
     var losePreparedReply = false
     private(set) var preparedSubmissions = 0
     private(set) var listRequests = 0
@@ -316,6 +431,16 @@ private final class ScheduleService: ChatScheduledMessageServicing {
         callback: XMPPMessageScheduleManager.ListCallback?
     ) -> String? {
         listRequests += 1
+        if failNextList {
+            failNextList = false
+            callback?(.failure(.disconnected))
+            return "failed-list"
+        }
+        if emptyNextList {
+            emptyNextList = false
+            callback?(.success([]))
+            return "empty-list"
+        }
         guard let request = preparedRequest else { return nil }
         callback?(.success([.init(
             scheduledId: "prepared-id", conversation: request.conversation, conversationType: request.type,

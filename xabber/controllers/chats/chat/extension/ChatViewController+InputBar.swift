@@ -172,6 +172,7 @@ extension ChatViewController {
         }
         NSLog("ATTACHMENT_TAP event=coordinator_create")
         let context = self.makeAttachmentFlowContext()
+        let scheduleCoordinator = ChatScheduledMessageSendCoordinator(service: self.scheduledMessageService)
         let coordinator = ChatAttachmentFlowCoordinator(
             presentingViewController: self,
             context: context,
@@ -187,7 +188,7 @@ extension ChatViewController {
                         completion(.failure(.sendRejected))
                         return
                     }
-                    ChatScheduledMessageSendCoordinator(service: self.scheduledMessageService).scheduleAttachments(
+                    scheduleCoordinator.scheduleAttachments(
                         references, caption: caption, context: context, deliverAt: date, completion: completion
                     )
                 },
@@ -202,6 +203,11 @@ extension ChatViewController {
                 }
             )
         )
+        coordinator.mentionSnapshotProvider = { [weak self] in
+            guard let self, self.isCurrentScheduleAttachmentContext(context) else { return nil }
+            if self.mentionGroupState?.members.isEmpty == true { self.requestMentionUsersIfNeeded() }
+            return self.mentionSnapshot
+        }
         coordinator.delegate = self
         self.chatAttachmentFlowCoordinator = coordinator
         coordinator.start()

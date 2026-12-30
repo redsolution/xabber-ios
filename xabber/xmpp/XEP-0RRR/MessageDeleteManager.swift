@@ -106,6 +106,17 @@ class MessageDeleteManager: AbstractXMPPManager {
         "rewrite-v3-delete:" + correctionKey([owner, conversation, target.by, target.id])
     }
 
+    static func isRetractedGroupMessage(owner: String, group: String, stanzaID: String, in realm: Realm) -> Bool {
+        let target = RewriteV3.Target(id: stanzaID, by: group)
+        return realm.object(ofType: BotCorrectionEvent.self,
+            forPrimaryKey: tombstoneKey(owner: owner, conversation: group, target: target)) != nil
+    }
+
+    static func hasRetraction(conversation: String, target: RewriteV3.Target, in realm: Realm) -> Bool {
+        realm.object(ofType: BotCorrectionEvent.self,
+                     forPrimaryKey: tombstoneKey(owner: target.by, conversation: conversation, target: target)) != nil
+    }
+
     static func isHiddenByCorrection(owner: String, conversation: String, message: DDXMLElement,
                                      archive: String, in realm: Realm) -> Bool {
         guard let target = RewriteV3.target(in: message, by: archive) else { return false }
@@ -197,11 +208,22 @@ class MessageDeleteManager: AbstractXMPPManager {
             var refill = Set<ArchiveConversationKey>()
             var affected = Set<ArchiveConversationKey>()
             var removedNotifications: [ArchiveConversationKey: Set<String>] = [:]
+            var notificationRemoval: NotificationRetraction?
             var applied = false
             try realm.write {
                 switch event.kind {
                 case .replace, .retractMessage:
                     guard let target = event.target, let peer = event.conversation else { return }
+                    if !group, event.kind == .retractMessage,
+                       NotificationSelectionKey.service(owner: owner, in: realm) == peer {
+                        let removal = NotificationRetraction(service: peer, target: target)
+                        recordRetraction(target, conversation: peer, version: event.version, in: realm)
+                        removal.apply(in: realm)
+                        notificationRemoval = removal
+                        affected.insert(ArchiveConversationKey(owner: owner, jid: peer, conversationType: .notifications))
+                        applied = true
+                        break
+                    }
                     var keys = archiveKeys(archive, peer: peer, type: type, in: realm)
                     if keys.isEmpty {
                         let fallback: ConversationType = event.replacement.map(SCEReceivePolicy.hasOMEMO2) == true
@@ -221,6 +243,10 @@ class MessageDeleteManager: AbstractXMPPManager {
                     guard candidates.count <= 1 else { return }
                     if event.kind == .retractMessage {
                         recordRetraction(target, conversation: peer, version: event.version, in: realm)
+                        if group {
+                            // The XEN row may have arrived before its source was ever paged in.
+                            _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: [peer], in: realm)
+                        }
                     }
                     guard let row = candidates.first else {
                         // A missing local target needs no archive reset. A
@@ -300,6 +326,9 @@ class MessageDeleteManager: AbstractXMPPManager {
                 if replays[archive] == nil { checkpoint.cursor = event.version }
             }
             if applied {
+                if let notificationRemoval {
+                    NotificationRetractionRequests.shared.committed(notificationRemoval)
+                }
                 replays[archive]?.lastEventVersion = event.version
                 invalidatePreviews(for: affected.union(refill))
                 publishHistoryChange(affected: affected.union(refill), invalidated: refill)
@@ -396,6 +425,9 @@ class MessageDeleteManager: AbstractXMPPManager {
         row.applyIncomingSenderTrust(authenticatedSender, encryption: encryption)
         row.storeStanza(in: realm)
         MessageStorageItem.persistPendingMediaAttachments(attachments, forMessagePrimary: row.primary, in: realm)
+        if row.conversationType == .group {
+            _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: [row.opponent], in: realm)
+        }
         return true
     }
 
@@ -754,8 +786,23 @@ class MessageDeleteManager: AbstractXMPPManager {
         abandoned.forEach { $0.callback?(Self.rewriteUnavailable, false) }
     }
 
+    func retractNotification(_ operation: NotificationRetraction, stream: XMPPStream,
+                             completion: @escaping (Bool) -> Void) {
+        guard operation.target.by == owner, isAvailable else { completion(false); return }
+        sendMutation(operation.payload, to: owner, stream: stream) { [weak self, weak stream] _, accepted in
+            completion(accepted)
+            guard accepted, let self, let stream else { return }
+            self.correctionLock.lock()
+            defer { self.correctionLock.unlock() }
+            guard let realm = try? WRealm.safe(),
+                  !Self.hasRetraction(conversation: operation.service, target: operation.target, in: realm) else { return }
+            _ = self.startReplay(for: self.owner, on: stream, maxItems: nil)
+        }
+    }
+
     private func sendMutation(_ payload: DDXMLElement, to archive: String, stream: XMPPStream,
-                              primary: String? = nil, callback: ((String?, Bool) -> Void)?) {
+                              primary: String? = nil, regularEditPeer: String? = nil,
+                              callback: ((String?, Bool) -> Void)?) {
         guard stream.isAuthenticated, let boundJID = stream.myJID, boundJID.bare == owner,
               let jid = XMPPJID(string: archive), jid.bare == archive else {
             callback?(Self.rewriteUnavailable, false)
@@ -764,6 +811,9 @@ class MessageDeleteManager: AbstractXMPPManager {
         let elementID = "RRR: \(UUID().uuidString)"
         let iq = XMPPIQ(iqType: .set, to: jid, elementID: elementID, child: payload)
         iq.addAttribute(withName: "from", stringValue: boundJID.full)
+        if let regularEditPeer {
+            OMEMO2OptOutPolicy.bindRegularRoute(to: iq, owner: owner, peer: regularEditPeer)
+        }
         guard OMEMO2OptOutPolicy.allowsOutgoing(iq, owner: owner, storage: omemo2OptOutStorage) else {
             callback?(Self.rewriteUnavailable, false)
             return
@@ -802,10 +852,39 @@ class MessageDeleteManager: AbstractXMPPManager {
         }
     }
 
+    /// A locally queued stanza predates the archive-issued ID. Only a verified
+    /// replay of that exact outgoing record may supply the missing target.
+    static func restoreOutgoingTarget(for row: MessageStorageItem, from replay: MessageStorageItem,
+                                      archive: String, cursor: String, in realm: Realm) {
+        func matches(_ message: DDXMLElement) -> Bool {
+            guard let from = message.attributeStringValue(forName: "from"),
+                  let to = message.attributeStringValue(forName: "to") else { return false }
+            return message.attributeStringValue(forName: "type") == "chat" &&
+                message.attributeStringValue(forName: "id") == row.messageId &&
+                XMPPJID(string: from)?.bare == archive && XMPPJID(string: to)?.bare == row.opponent
+        }
+        guard row.outgoing, row.owner == archive, replay.incomingEncryption == .plaintext,
+              row.conversationType == .regular, row.editDate == nil, !row.isDeleted,
+              row.archivedId == cursor, row.messageId == replay.messageId,
+              let source = replay.originalStanza, !SCEReceivePolicy.containsOMEMO2(source),
+              RewriteV3.target(in: source, by: archive)?.id == cursor,
+              let origin = RewriteV3.origin(in: source), origin == row.messageId,
+              let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: row.primary + "_stanza"),
+              stored.messageId == row.messageId,
+              let local = originalForRewrite(row, in: realm),
+              SCEReceivePolicy.children(of: local, named: "stanza-id", xmlns: "urn:xmpp:sid:0").isEmpty,
+              !SCEReceivePolicy.containsOMEMO2(local), RewriteV3.origin(in: local) == origin,
+              matches(local), matches(source),
+              let issued = SCEReceivePolicy.children(of: source, named: "stanza-id", xmlns: "urn:xmpp:sid:0")
+                .first(where: { $0.attributeStringValue(forName: "by") == archive }) else { return }
+        local.addChild(SCEReceivePolicy.canonicalElementCopy(issued))
+        stored.stanza = local.xmlString
+    }
+
     static func originalForRewrite(_ row: MessageStorageItem, in realm: Realm) -> DDXMLElement? {
         let source: DDXMLElement
         if let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: row.primary + "_stanza") {
-            guard stored.owner == row.owner, let parsed = try? DDXMLElement(xmlString: stored.stanza) else { return nil }
+            guard stored.owner == row.owner, let parsed = try? ForwardStanzaCompatibility.detachedElement(xml: stored.stanza) else { return nil }
             source = parsed
         } else if let original = row.originalStanza {
             source = original
@@ -819,7 +898,7 @@ class MessageDeleteManager: AbstractXMPPManager {
         // namespace. Restore that context in a detached copy for comparison.
         let detached = source.copy() as! DDXMLElement
         detached.addNamespace(DDXMLNode.namespace(withName: "", stringValue: SCEReceivePolicy.client) as! DDXMLNode)
-        return try? DDXMLElement(xmlString: detached.xmlString)
+        return try? ForwardStanzaCompatibility.detachedElement(xml: detached.xmlString)
     }
 
     /// Use existing message visibility storage. It is shared by timeline and
@@ -881,6 +960,11 @@ class MessageDeleteManager: AbstractXMPPManager {
                 let runtime = rows.filter("unreadCounterBucket_ == %@", MessageStorageItem.UnreadCounterBucket.runtime.rawValue).count
                 rows.setValue(MessageStorageItem.UnreadCounterBucket.none.rawValue, forKey: "unreadCounterBucket_")
                 rows.setValue(true, forKey: "isDeleted")
+                if key.conversationType == .group {
+                    _ = MentionNotificationSync.reconcileMentionNotifications(
+                        for: owner, chats: [key.jid], in: realm
+                    )
+                }
                 if let state = ChatLocalHistoryLinkedIndex.state(owner: owner, jid: key.jid,
                                                                   conversationType: key.conversationType, in: realm) {
                     // Readers fall back to their scoped visible-row query. The
@@ -917,6 +1001,7 @@ class MessageDeleteManager: AbstractXMPPManager {
                                     symmetric: Bool?) throws -> Set<String> {
         var hidden = Set<String>()
         var changedChats = Set<String>()
+        var affectedGroups = Set<String>()
         var delivered: [ArchiveConversationKey: Set<String>] = [:]
         try realm.write {
             for row in selection where !row.isDeleted {
@@ -938,12 +1023,16 @@ class MessageDeleteManager: AbstractXMPPManager {
                     row.systemMetadata = metadata
                 }
                 row.markDeleted()
+                if row.conversationType == .group { affectedGroups.insert(row.opponent) }
                 hidden.insert(row.primary)
                 if !row.archivedId.isEmpty {
                     let scope = ArchiveConversationKey(owner: owner, jid: row.opponent,
                                                        conversationType: row.conversationType)
                     delivered[scope, default: []].insert(row.archivedId)
                 }
+            }
+            if !affectedGroups.isEmpty {
+                _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: affectedGroups, in: realm)
             }
             for primary in changedChats {
                 guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary) else { continue }
@@ -1113,11 +1202,13 @@ class MessageDeleteManager: AbstractXMPPManager {
             let realm = try WRealm.safe()
             guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
                   instance.owner == owner, instance.outgoing, !instance.isDeleted,
+                  instance.conversationType_ == conversationType.rawValue,
                   let archive = Self.archiveJID(for: instance),
                   let original = Self.originalForRewrite(instance, in: realm),
                   let target = RewriteV3.target(in: original, by: archive),
                   let peer = XMPPJID(string: instance.opponent)?.bare,
-                  OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: peer, storage: omemo2OptOutStorage),
+                  OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: peer, conversationType: conversationType,
+                                                   storage: omemo2OptOutStorage),
                   Self.hasSameRewriteIdentity(editedMessage, original: original) else {
                 callback?(Self.rewriteUnavailable, false)
                 return
@@ -1130,7 +1221,8 @@ class MessageDeleteManager: AbstractXMPPManager {
             let replacement = try prepareEditedMessage(draft, for: instance)
             let payload = RewriteV3.replace(conversation: peer, target: target, origin: RewriteV3.origin(in: original),
                                              message: replacement)
-            sendMutation(payload, to: archive, stream: xmppStream, callback: callback)
+            sendMutation(payload, to: archive, stream: xmppStream,
+                         regularEditPeer: conversationType == .regular ? peer : nil, callback: callback)
         } catch {
             callback?(Self.rewriteUnavailable, false)
             DDLogDebug("Rewrite failed to prepare edited payload: \(error.localizedDescription)")

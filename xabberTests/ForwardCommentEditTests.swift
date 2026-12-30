@@ -75,6 +75,31 @@ final class ForwardCommentEditTests: XCTestCase {
         XCTAssertEqual(mentions.first?.element(forName: "user")?.attributeStringValue(forName: "id"), "new")
     }
 
+    func testWebEditPreservesFileAndRemapsCaptionAfterEmoji() throws {
+        let uri = "https://example.test/a"
+        let original = try XMPPMessage(xmlString: """
+        <message xmlns="jabber:client" from="a@example.test/xabber-web.0123456789abcdef" type="chat">
+          <body>🙂 AB
+        \(uri)</body>
+          <reference xmlns="https://xabber.com/protocol/references" type="mutable" begin="6" end="\(6 + uri.count)">
+            <file-sharing xmlns="https://xabber.com/protocol/files"><file><name>a</name></file><sources><uri>\(uri)</uri></sources></file-sharing>
+          </reference>
+        </message>
+        """)
+        let ref = try DDXMLElement(xmlString: """
+        <reference xmlns="https://xabber.com/protocol/references" type="decoration" begin="2" end="3">
+          <bold xmlns="https://xabber.com/protocol/markup"/>
+        </reference>
+        """)
+        let result = try MessageManager.messageByEditingForwardComment(original, body: "🙂 AX", references: [ref])
+        XCTAssertEqual(result.body, uri + "\n🙂 AX")
+        let row = MessageStorageItem()
+        row.configureIncomingMessage(result, owner: "b@example.test", opponent: "a@example.test",
+                                     outgoing: false, isRead: true, date: Date())
+        XCTAssertEqual(row.body, "🙂 AX")
+        XCTAssertEqual(row.references.first(where: { $0.kind == .markup })?.range, NSRange(location: 3, length: 1))
+    }
+
     private func source() throws -> ForwardSourceSnapshot {
         let raw = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='author@example.test/phone' to='owner@example.test' id='original' type='chat'><body>Original 😀 &amp; text</body><private xmlns='urn:example:original'>retain</private></message>")
         let card = ForwardContactCard(jid: "author@example.test", name: "Historical Author", nickname: nil,

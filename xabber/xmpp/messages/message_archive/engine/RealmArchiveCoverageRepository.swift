@@ -291,6 +291,7 @@ final class RealmArchiveCoverageRepository:
                     key: request.conversation,
                     in: realm
                 )
+                try Self.validateSynchronizedBoundary(request, token: freshnessToken, storage: storage, in: realm)
                 var currentSessionSegments =
                     storage.archiveFreshnessFingerprint == freshnessToken.fingerprint
                     ? storage.segments
@@ -538,6 +539,7 @@ final class RealmArchiveCoverageRepository:
         }
         let generation: UInt64 = try realm.write {
             let chat = try validateFirstPageSyncClaim(request, in: realm)
+            try validateSynchronizedBoundary(request, token: freshnessToken, storage: storage, in: realm)
             storage.segments = segments
             storage.coverageGeneration += 1
             storage.updatedAt = Date()
@@ -1081,6 +1083,31 @@ final class RealmArchiveCoverageRepository:
     private static func firstPagePresentationLocator(for request: ArchiveTransportRequest) -> ArchiveWindowLocator {
         if case .older = request.locator, request.firstPageSyncClaim != nil { return .latest }
         return request.locator
+    }
+
+    /// Recheck the synchronized head inside the write, including empty terminal
+    /// pages. A response must never extend a replaced or disconnected ledger.
+    private static func validateSynchronizedBoundary(
+        _ request: ArchiveTransportRequest,
+        token: ArchiveFreshnessToken,
+        storage: ConversationArchiveCoverageStorageItem,
+        in realm: Realm
+    ) throws {
+        guard case .synchronizedHead(let generation, let revision, let fingerprint) = token else { return }
+        guard case .older(let boundary) = request.locator,
+              request.connectionGeneration == generation,
+              request.firstPageSyncClaim == nil,
+              request.proofFingerprint == fingerprint,
+              storage.archiveFreshnessFingerprint == fingerprint,
+              let chat = syncChat(request.conversation, in: realm),
+              chat.isSynced, chat.isInitialArchiveLoaded,
+              let head = chat.archiveSyncHead, !head.awaitsFirstPage, head.revision == revision,
+              hasProvenFirstPage(for: request.conversation, matching: head, in: realm),
+              let tail = storage.segments.last(where: {
+                  $0.isVerified && $0.reachesLiveEdge && $0.fingerprint == fingerprint
+              }), !tail.reachesArchiveStart, tail.oldest == boundary else {
+            throw ArchiveCoverageRepositoryError.staleSyncHead
+        }
     }
 
     private static func validateFirstPageSyncClaim(

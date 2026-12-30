@@ -36,11 +36,13 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
     public var forwardsContainerViewSize: CGSize = .zero
     public var forwardsInlineViewSize: [MessageAttachmentSizes] = []
     public var audioInlineViewSize: CGSize = .zero
+    var mediaGrid: ChatMediaGridLayout = .empty
     public var imagesInlineViewSize: CGSize = .zero
     public var videosInlineViewSize: CGSize = .zero
     public var locationsInlineViewSize: CGSize = .zero
     public var contactsInlineViewSize: CGSize = .zero
     public var filesInlineViewSize: CGSize = .zero
+    var linkPreviewLayouts: [ChatLinkPreviewLayout] = []
     public var textInlineViewSize: CGSize = .zero
     public var warningInlineViewSize: CGSize = .zero
     public var botKeyboardInlineViewSize: CGSize = .zero
@@ -75,11 +77,13 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         copy.forwardsContainerViewSize = forwardsContainerViewSize
         copy.forwardsInlineViewSize = forwardsInlineViewSize
         copy.audioInlineViewSize = audioInlineViewSize
+        copy.mediaGrid = mediaGrid
         copy.imagesInlineViewSize = imagesInlineViewSize
         copy.videosInlineViewSize = videosInlineViewSize
         copy.locationsInlineViewSize = locationsInlineViewSize
         copy.contactsInlineViewSize = contactsInlineViewSize
         copy.filesInlineViewSize = filesInlineViewSize
+        copy.linkPreviewLayouts = linkPreviewLayouts
         copy.textInlineViewSize = textInlineViewSize
         copy.warningInlineViewSize = warningInlineViewSize
         copy.botKeyboardInlineViewSize = botKeyboardInlineViewSize
@@ -113,11 +117,13 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
             && attributes.forwardsContainerViewSize == forwardsContainerViewSize
             && attributes.forwardsInlineViewSize == forwardsInlineViewSize
             && attributes.audioInlineViewSize == audioInlineViewSize
+            && attributes.mediaGrid == mediaGrid
             && attributes.imagesInlineViewSize == imagesInlineViewSize
             && attributes.videosInlineViewSize == videosInlineViewSize
             && attributes.locationsInlineViewSize == locationsInlineViewSize
             && attributes.contactsInlineViewSize == contactsInlineViewSize
             && attributes.filesInlineViewSize == filesInlineViewSize
+            && attributes.linkPreviewLayouts == linkPreviewLayouts
             && attributes.textInlineViewSize == textInlineViewSize
             && attributes.warningInlineViewSize == warningInlineViewSize
             && attributes.botKeyboardInlineViewSize == botKeyboardInlineViewSize
@@ -153,11 +159,13 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         combine(forwardsContainerViewSize, into: &hasher)
         forwardsInlineViewSize.forEach { combine($0, into: &hasher) }
         combine(audioInlineViewSize, into: &hasher)
+        combine(mediaGrid, into: &hasher)
         combine(imagesInlineViewSize, into: &hasher)
         combine(videosInlineViewSize, into: &hasher)
         combine(locationsInlineViewSize, into: &hasher)
         combine(contactsInlineViewSize, into: &hasher)
         combine(filesInlineViewSize, into: &hasher)
+        hasher.combine(linkPreviewLayouts.count)
         combine(textInlineViewSize, into: &hasher)
         combine(warningInlineViewSize, into: &hasher)
         combine(botKeyboardInlineViewSize, into: &hasher)
@@ -174,6 +182,15 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         combine(inlineContainerSizePadding, into: &hasher)
         hasher.combine(isImageMessage)
         return hasher.finalize()
+    }
+
+    private func combine(_ grid: ChatMediaGridLayout, into hasher: inout Hasher) {
+        combine(grid.size, into: &hasher)
+        for frame in grid.frames {
+            hasher.combine(frame.origin.x)
+            hasher.combine(frame.origin.y)
+            combine(frame.size, into: &hasher)
+        }
     }
 
     private func combine(_ size: CGSize, into hasher: inout Hasher) {
@@ -224,6 +241,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
 
     private func combine(_ sizes: MessageAttachmentSizes, into hasher: inout Hasher) {
         combine(sizes.textLabelSize, into: &hasher)
+        combine(sizes.mediaGrid, into: &hasher)
         combine(sizes.imagesContainerSize, into: &hasher)
         combine(sizes.videosContainerSize, into: &hasher)
         combine(sizes.locationsContainerSize, into: &hasher)

@@ -113,6 +113,61 @@ final class ChatComposerSendButtonIconTests: XCTestCase {
         XCTAssertFalse(inputView.searchPanel.isUserInteractionEnabled)
     }
 
+    func testMentionPanelTracksComposerGlassWhenResized() throws {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 900, height: 700))
+        let input = ModernXabberInputView(frame: CGRect(x: 19, y: 600, width: 390, height: 48))
+        host.addSubview(input)
+        input.changeState(to: .normal)
+        input.layoutIfNeeded()
+        let field = input.sendOptionsMenuSourceView
+        let panel = input.mentionPanel
+        panel.update(items: [.mentionAll(groupJID: "room@example.test")], isLoading: false, preservingSelection: false)
+        input.updateBottomPanels(withOffset: 0)
+        XCTAssertTrue(panel.superview === host)
+        for width in [390, 754, 320] as [CGFloat] {
+            input.frame.size.width = width
+            input.layoutIfNeeded()
+            let frame = field.convert(field.bounds, to: host)
+            XCTAssertGreaterThan(frame.width, 0)
+            XCTAssertEqual(panel.frame.minX, frame.minX, accuracy: 0.5)
+            XCTAssertEqual(panel.frame.maxX, frame.maxX, accuracy: 0.5)
+            XCTAssertEqual(panel.frame.maxY, frame.minY - 8, accuracy: 0.5)
+        }
+        let fieldGlass = try XCTUnwrap(field.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        let panelGlass = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        XCTAssertEqual(panelGlass.layer.cornerRadius, fieldGlass.layer.cornerRadius)
+        XCTAssertEqual(panelGlass.layer.cornerCurve, fieldGlass.layer.cornerCurve)
+        let fieldEffect = try XCTUnwrap(fieldGlass.effect)
+        let panelEffect = try XCTUnwrap(panelGlass.effect)
+        XCTAssertTrue(type(of: panelEffect) == type(of: fieldEffect))
+        XCTAssertEqual(panel.layer.shadowOpacity, field.layer.shadowOpacity)
+    }
+
+    func testMentionPanelShowsKeyboardChoiceWithoutTintingTheDefaultRow() throws {
+        let panel = ModernXabberInputView.MentionSuggestionsPanel(frame: CGRect(x: 0, y: 0, width: 300, height: 150))
+        let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
+            selfMemberID: "self", senderRole: .member, members: [GroupMember(id: "m", nickname: "Alex Doe")])
+        let items: [ComposerMentionCandidate] = [try XCTUnwrap(snapshot.candidate(memberID: "m")),
+                                               .mentionAll(groupJID: "room@example.test")]
+        panel.update(items: items, isLoading: false, preservingSelection: false)
+        panel.layoutIfNeeded()
+        let glass = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
+        XCTAssertFalse(table.isDescendant(of: glass), "Glass must not tint the avatar masks")
+        table.layoutIfNeeded()
+        let first = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let second = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 1, section: 0)))
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        XCTAssertEqual(first.accessoryType, .none)
+        XCTAssertEqual(first.selectionStyle, .none)
+        panel.moveSelection(offset: 1)
+        XCTAssertEqual(second.accessoryType, .checkmark)
+        XCTAssertEqual(panel.selectHighlightedItem()?.isMentionAll, true)
+        panel.moveSelection(offset: 1)
+        XCTAssertEqual(first.accessoryType, .checkmark)
+        XCTAssertEqual(second.accessoryType, .none)
+    }
+
     func testHiddenMentionPanelIsDetachedUntilSuggestionsAreShown() {
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         let inputView = ModernXabberInputView(frame: CGRect(

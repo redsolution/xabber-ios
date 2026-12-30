@@ -2121,7 +2121,7 @@ final class AccountSendCoordinator {
             self.isSendReady = isSendReady
             self.sendReadinessSnapshot = sendReadinessSnapshot
             self.allowsMessage = allowsMessage ?? { jid in
-                OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid)
+                OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, conversationType: .regular)
             }
             self.decorateMessage = decorateMessage
             self.sendMessage = sendMessage
@@ -2137,6 +2137,7 @@ final class AccountSendCoordinator {
         let queuePrimary: String
         let originId: String
         let stanzaXML: String
+        let matchesSourceType: Bool
         let replayRequired: Bool
         let missRetryElement: Bool
         let attemptCount: Int
@@ -2181,7 +2182,7 @@ final class AccountSendCoordinator {
                 },
                 allowsMessage: { [weak account] jid in
                     guard let account else { return false }
-                    return OMEMO2OptOutPolicy.allowsMessage(owner: account.jid, jid: jid, storage: account.omemo.omemo2Storage)
+                    return OMEMO2OptOutPolicy.allowsMessage(owner: account.jid, jid: jid, conversationType: .regular)
                 },
                 decorateMessage: { [weak account] message, retry, missRetryElement in
                     guard let account else { return message }
@@ -2645,8 +2646,9 @@ final class AccountSendCoordinator {
             let queued = realm
                 .objects(OutgoingMessageQueueItem.self)
                 .filter(
-                    "owner == %@ AND state_ == %@",
+                    "owner == %@ AND conversationType_ == %@ AND state_ == %@",
                     environment.owner,
+                    ClientSynchronizationManager.ConversationType.regular.rawValue,
                     OutgoingMessageQueueItem.State.queued.rawValue
                 )
             let chatKeys = Set(queued.map { QueueChatKey(jid: $0.conversationJid, type: $0.conversationType) })
@@ -2666,6 +2668,9 @@ final class AccountSendCoordinator {
         conversationJid: String,
         conversationType: ClientSynchronizationManager.ConversationType
     ) {
+        // Only regular messages are persisted by this coordinator. Reservation
+        // also matches the stored raw type, independently of any enum fallback.
+        guard conversationType == .regular else { return }
         guard environment.isSendReady() else {
             environment.log(
                 "account_send_coordinator_chat_drain_skipped_not_ready",
@@ -2680,8 +2685,8 @@ final class AccountSendCoordinator {
         guard let candidate = reserveNextCandidate(conversationJid: conversationJid, conversationType: conversationType) else {
             return
         }
-        guard let message = makeMessage(from: candidate.stanzaXML) else {
-            markCandidateTerminal(candidate, error: "invalid-stanza")
+        guard candidate.matchesSourceType, let message = makeMessage(from: candidate.stanzaXML) else {
+            markCandidateTerminal(candidate, error: candidate.matchesSourceType ? "invalid-stanza" : "invalid-conversation-type")
             drainNextReadyMessage(conversationJid: conversationJid, conversationType: conversationType)
             return
         }
@@ -2700,6 +2705,7 @@ final class AccountSendCoordinator {
             _ = localSendBlocked(message: decorated)
             return
         }
+        OMEMO2OptOutPolicy.bindRegularRoute(to: decorated, owner: environment.owner, peer: conversationJid)
         scheduleReceiptTimeout(
             queuePrimary: candidate.queuePrimary,
             originId: candidate.originId,
@@ -2750,12 +2756,14 @@ final class AccountSendCoordinator {
                 .first else {
                 return nil
             }
+            let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: item.messagePrimary)
             let candidate = SendCandidate(
                 queuePrimary: item.primary,
                 originId: item.originId,
                 stanzaXML: item.stanzaXML,
+                matchesSourceType: source.map { $0.conversationType_ == item.conversationType_ } ?? true,
                 replayRequired: item.replayRequired,
-                missRetryElement: messageMissesRetryElementOnResend(item, realm: realm),
+                missRetryElement: source?.messageErrorCode == "405",
                 attemptCount: item.attemptCount + 1
             )
             let reservation = UntransmittedReservation(originId: item.originId, attemptCount: candidate.attemptCount,
@@ -2825,13 +2833,6 @@ final class AccountSendCoordinator {
         } catch {
             DDLogDebug("AccountSendCoordinator: markCandidateTerminal failed: \(error.localizedDescription)")
         }
-    }
-
-    private func messageMissesRetryElementOnResend(_ item: OutgoingMessageQueueItem, realm: Realm) -> Bool {
-        guard let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: item.messagePrimary) else {
-            return false
-        }
-        return message.messageErrorCode == "405"
     }
 
     private func pruneResolvedQueuedMessages() throws {
@@ -6180,15 +6181,10 @@ final class Account: NSObject {
         PrimaryStreamManagementCheckpointStore.shared.invalidate(forOwner: owner)
         APNSManager.shared.sendDeleteRequest(jid: owner, voip: true)
         APNSManager.shared.sendDeleteRequest(jid: owner, voip: false)
-        let keychain = KeychainWrapper(serviceName: CredentialsManager.uniqueServiceName(),
-                                       accessGroup: CredentialsManager.uniqueKeychainAccessGroup())
-        
-        _ = keychain.removeObject(forKey: owner)
-        _ = keychain.removeObject(forKey: [owner, "token"].prp())
         do {
             let realm = try  WRealm.safe()
             if let instance = realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner) {
-                PushNotificationsManager.removeDefaultsForPush(target: instance.node, jid: owner)
+                PushNotificationsManager.removeDefaultsForPush(target: instance.node, jid: owner, removeCredential: false)
                 if commitTransaction {
                     if !realm.isInWriteTransaction {
                         try realm.write {

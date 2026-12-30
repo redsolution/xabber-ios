@@ -98,7 +98,15 @@ final class InlineForwardsReuseTests: XCTestCase {
         XCTAssertFalse(oldAudioView.iconButton.isPulseActive)
         XCTAssertEqual(oldAudioView.waveform.activeClockCount, 0)
         XCTAssertNil(oldAudioView.delegate)
-        XCTAssertNil(oldAudioView.superview)
+        // The audio grid keeps one reset view for reuse. After rebinding it must
+        // reject late playback events for the previous forward.
+        XCTAssertTrue(oldAudioView === current.audiosView.views.first)
+        XCTAssertTrue(oldAudioView.superview === current.audiosView)
+        XCTAssertFalse(container.renderVoiceMessageState(
+            referencePrimary: "audio-a", state: .playing(currentTime: 7, duration: 30)
+        ))
+        XCTAssertFalse(oldAudioView.iconButton.isPulseActive)
+        XCTAssertEqual(oldAudioView.primary, "audio-b")
     }
 
     func testDelayedLocationCompletionRequiresFullRepresentedRequest() throws {

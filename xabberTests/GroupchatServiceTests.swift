@@ -5,6 +5,83 @@ import XMPPFramework
 final class GroupchatServiceTests: XCTestCase {
     private let groupJID = "stage@example.com"
 
+    func testMemberRefreshSharesOneUnversionedIQPerAccountAndGroupUntilCompletion() async throws {
+        let service = GroupchatService()
+        let otherAccount = GroupchatService()
+        let first = ServiceRecordingTransport()
+        let second = ServiceRecordingTransport()
+        let sent = expectation(description: "Two rooms for first account, one for second")
+        sent.expectedFulfillmentCount = 3
+        first.onSend = { _ in sent.fulfill() }
+        second.onSend = { _ in sent.fulfill() }
+        service.prepare(first.send)
+        otherAccount.prepare(second.send)
+
+        let requests = (0..<10).map { index in
+            Task {
+                try await service.refreshMembers(groupJID: index.isMultiple(of: 2)
+                    ? self.groupJID : "STAGE@example.com/mobile")
+            }
+        }
+        let another = Task { try await service.refreshMembers(groupJID: "other@example.com") }
+        let separate = Task { try await otherAccount.refreshMembers(groupJID: self.groupJID) }
+        await fulfillment(of: [sent], timeout: 2)
+        let deadline = Date().addingTimeInterval(2)
+        while service.memberRefreshWaiterCount(groupJID: groupJID) != 10, Date() < deadline {
+            await Task.yield()
+        }
+        XCTAssertEqual(service.memberRefreshWaiterCount(groupJID: groupJID), 10)
+        XCTAssertEqual(first.snapshot.count, 2)
+        XCTAssertEqual(second.snapshot.count, 1)
+        requests[0].cancel()
+        for (account, transport) in [(service, first), (otherAccount, second)] {
+            for iq in transport.snapshot {
+                XCTAssertEqual(iq.childElement?.name, "members")
+                XCTAssertNil(iq.childElement?.attribute(forName: "version"))
+                let id = account === otherAccount ? "second" : try XCTUnwrap(iq.to?.bare)
+                let members = try GroupProtocolCodec.encodeFullMembers([GroupMember(id: id)])
+                assertReceive(XMPPIQ(iqType: .result, elementID: iq.elementID, child: members), by: account)
+            }
+        }
+        do {
+            _ = try await requests[0].value
+            XCTFail("A cancelled observer must not apply a shared response")
+        } catch is CancellationError {}
+        for request in requests.dropFirst() {
+            let result = try await request.value
+            XCTAssertEqual(result.map(\.id), [groupJID])
+        }
+        let otherResult = try await another.value
+        let separateResult = try await separate.value
+        XCTAssertEqual(otherResult.map(\.id), ["other@example.com"])
+        XCTAssertEqual(separateResult.map(\.id), ["second"])
+        XCTAssertEqual(service.memberRefreshWaiterCount(groupJID: groupJID), 0)
+        XCTAssertEqual(service.pendingRequestCount, 0)
+    }
+
+    func testMemberRefreshTransportAvailabilityTracksReconnects() throws {
+        let service = GroupchatService()
+        XCTAssertNil(service.membersTransportGeneration)
+        let prepared = expectation(description: "Initial connection and reconnect")
+        prepared.expectedFulfillmentCount = 2
+        let observer = NotificationCenter.default.addObserver(
+            forName: GroupchatService.transportDidPrepare, object: nil, queue: nil
+        ) { notification in
+            guard (notification.object as? GroupchatService) === service else { return }
+            XCTAssertNotNil(service.membersTransportGeneration)
+            prepared.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        service.prepare { _ in }
+        let before = try XCTUnwrap(service.membersTransportGeneration)
+        service.disconnect()
+        XCTAssertNil(service.membersTransportGeneration)
+        service.prepare { _ in }
+        let after = try XCTUnwrap(service.membersTransportGeneration)
+        XCTAssertNotEqual(before, after)
+        wait(for: [prepared], timeout: 1)
+    }
+
     func testCreateRegistersBeforeSendAndReturnsTypedSnapshot() async throws {
         let scheduler = ServiceManualTimeoutScheduler()
         var service: GroupchatService!

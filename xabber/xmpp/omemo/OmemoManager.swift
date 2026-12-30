@@ -499,6 +499,20 @@ open class OmemoManager: AbstractXMPPManager {
         }
     ) throws {
         let realm = try WRealm.safe()
+        let preKeys = realm.objects(SignalPreKeysStorageItem.self).filter("owner == %@", owner)
+        try removeProtectedState(owner)
+        CredentialsManager.shared.removeIdentityKey(for: owner)
+        CredentialsManager.shared.removeDeviceId(for: owner)
+        preKeys.forEach {
+            CredentialsManager.shared.removePreKey(for: owner, id: $0.pkId)
+        }
+        CredentialsManager.shared.removeSignedPreKey(for: owner, id: 1)
+        try removeAccountRows(for: owner, commitTransaction: commitTransaction)
+    }
+
+    /// Full logout commits these rows together with a receipt before touching credentials.
+    static func removeAccountRows(for owner: String, commitTransaction: Bool) throws {
+        let realm = try WRealm.safe()
         let identitys = realm.objects(SignalIdentityStorageItem.self).filter("owner == %@", owner)
         let devices = realm.objects(SignalDeviceStorageItem.self).filter("owner == %@", owner)
         let preKeys = realm.objects(SignalPreKeysStorageItem.self).filter("owner == %@", owner)
@@ -507,13 +521,6 @@ open class OmemoManager: AbstractXMPPManager {
         let optOutDecisions = realm.objects(OMEMO2OptOutStorageItem.self).filter("owner == %@", owner)
         let trustedIdentity = realm.objects(SignalTrustedIdentityStoreageItem.self).filter("owner == %@", owner)
         let senderKeys = realm.objects(SignalSenderKeyStoreageItem.self).filter("owner == %@", owner)
-        try removeProtectedState(owner)
-        CredentialsManager.shared.removeIdentityKey(for: owner)
-        CredentialsManager.shared.removeDeviceId(for: owner)
-        preKeys.forEach {
-            CredentialsManager.shared.removePreKey(for: owner, id: $0.pkId)
-        }
-        CredentialsManager.shared.removeSignedPreKey(for: owner, id: 1)
         let removeRows = {
             identitys.forEach { realm.delete($0) }
             deviceLists.forEach { realm.delete($0) }

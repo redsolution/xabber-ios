@@ -1302,8 +1302,8 @@ final class AppearancePreviewView: UIView {
             )
             row.addSubview(avatar)
             var constraints = [
-                avatar.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
-                avatar.widthAnchor.constraint(equalToConstant: 32),
+                avatar.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: ChatMessageBubbleGeometry.avatarInset),
+                avatar.widthAnchor.constraint(equalToConstant: ChatMessageBubbleGeometry.avatarSize.width),
                 avatar.heightAnchor.constraint(equalTo: avatar.widthAnchor),
                 host.leadingAnchor.constraint(equalTo: row.leadingAnchor),
                 host.trailingAnchor.constraint(equalTo: row.trailingAnchor),
@@ -1341,7 +1341,7 @@ final class AppearancePreviewView: UIView {
         AppearancePreviewAvatarMaskRenderer.apply(
             snapshot.profile.avatarMask,
             to: avatar,
-            size: 32
+            size: ChatMessageBubbleGeometry.avatarSize.width
         )
         return avatar
     }

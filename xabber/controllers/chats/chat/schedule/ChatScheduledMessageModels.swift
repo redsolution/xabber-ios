@@ -518,7 +518,7 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
     ) -> XMPPMessageScheduleManager.ScheduleError? {
         guard !conversationType.isEncrypted else { return .forbidden }
         guard OMEMO2OptOutPolicy.allowsMessage(
-            owner: user.jid, jid: conversation, storage: user.omemo.omemo2Storage
+            owner: user.jid, jid: conversation, conversationType: conversationType, storage: user.omemo.omemo2Storage
         ) else { return .forbidden }
         if conversationType == .group {
             guard let realm = try? WRealm.safe(),
@@ -528,7 +528,8 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
             switch mentions {
             case .all:
                 let role = group.state.members.first { $0.id == group.selfMemberID }?.role
-                guard role == .admin || role == .owner else { return .forbidden }
+                guard group.state.snapshot.parentJID?.isEmpty != false,
+                      role == .admin || role == .owner else { return .forbidden }
             case .invalid: return .forbidden
             case .members, .absent: break
             }
@@ -701,6 +702,10 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
                     capabilityGranted: request.groupMentionAllCapabilityGranted,
                     senderRole: request.groupMentionSenderRole
                 ) : nil
+            guard request.groupMentionIntent == .absent || mentions != nil else {
+                callback?(.failure(.forbidden))
+                return
+            }
             let payload = user.messageSchedule.makePlaintextMessagePayload(
                 to: request.conversation, body: request.body, conversationType: request.conversationType,
                 references: request.references, forwardedMessagePrimaries: request.forwardedMessagePrimaries,
@@ -773,6 +778,20 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
 
 final class ChatScheduledMessageSendCoordinator {
     private let service: ChatScheduledMessageServicing
+    // One coordinator belongs to one open attachment picker. Hold no managed
+    // references across callbacks or when waiting for a queue reconciliation.
+    private struct AttachmentSelection: Equatable {
+        let owner: String
+        let conversation: String
+        let type: ClientSynchronizationManager.ConversationType
+        let caption: ChatAttachmentCaptionState
+        let files: [String]
+        let forwards: [String]
+        let deliverAt: Date
+    }
+
+    private let receiptLock = NSLock()
+    private var uncertain: (selection: AttachmentSelection, origin: String)?
 
     init(service: ChatScheduledMessageServicing) {
         self.service = service
@@ -802,7 +821,12 @@ final class ChatScheduledMessageSendCoordinator {
             completion(.failure(.malformedPayload))
             return
         }
-        var body = caption.isEmpty ? "" : caption.rawText
+        guard let formatted = caption.payload(for: context) else {
+            completion(.failure(.malformedPayload))
+            return
+        }
+        let captionBody = caption.isEmpty ? "" : formatted.body
+        var body = captionBody
         var children: [DDXMLElement] = []
         if !context.forwardedMessageIds.isEmpty {
             guard let realm = try? WRealm.safe(),
@@ -815,15 +839,65 @@ final class ChatScheduledMessageSendCoordinator {
             body = unit.body
             children = unit.refs
         }
+        // The planner has already materialized the forwarded prefix. File
+        // fallbacks are appended later and never move the caption.
+        guard body.hasSuffix(captionBody) else {
+            completion(.failure(.malformedPayload))
+            return
+        }
+        let prefix = body.xmlEscaping(reverse: false).unicodeScalars.count
+            - captionBody.xmlEscaping(reverse: false).unicodeScalars.count
+        for reference in formatted.references {
+            reference.begin += prefix
+            reference.end += prefix
+        }
+        if formatted.groupMentionIntent != .absent {
+            guard let mentions = GroupMessageMentionsCodec.encode(
+                formatted.groupMentionIntent, capabilityGranted: formatted.groupMentionAllCapabilityGranted,
+                senderRole: formatted.groupMentionSenderRole
+            ) else {
+                completion(.failure(.forbidden))
+                return
+            }
+            children.append(mentions)
+        }
         guard let payload = ScheduledMessageContent.makeMessage(
             owner: context.owner, conversation: context.jid, conversationType: context.conversationType,
-            body: body, references: references, additionalChildren: children
+            body: body, references: references + formatted.references, additionalChildren: children
         ) else {
             completion(.failure(.malformedPayload))
             return
         }
-        submitPrepared(payload, owner: context.owner, conversation: context.jid, conversationType: context.conversationType,
-                       deliverAt: deliverAt, completion: completion)
+        let selection = AttachmentSelection(owner: context.owner, conversation: context.jid,
+            type: context.conversationType, caption: caption, files: references.compactMap(\.fileSharingURI),
+            forwards: context.forwardedMessageIds, deliverAt: deliverAt)
+        func submit() {
+            self.submitPrepared(payload, owner: context.owner, conversation: context.jid,
+                conversationType: context.conversationType, deliverAt: deliverAt, selection: selection, completion: completion)
+        }
+        guard let prior = receiptLock.withLock({ uncertain }),
+              prior.selection.owner == selection.owner, prior.selection.conversation == selection.conversation,
+              prior.selection.type == selection.type else {
+            submit()
+            return
+        }
+        // A timeout can precede the server making the new item visible.
+        // Never acknowledge a different caption or file as the original.
+        checkQueue(owner: context.owner, conversation: context.jid, type: context.conversationType,
+                   origin: prior.origin, date: prior.selection.deliverAt) { [self] result in
+            switch result {
+            case .success(true):
+                guard prior.selection == selection else { completion(.failure(.invalidResponse)); return }
+                receiptLock.withLock { uncertain = nil }
+                completion(.success(()))
+            case .success(false):
+                guard prior.selection.deliverAt > Date() else { completion(.failure(.invalidResponse)); return }
+                receiptLock.withLock { uncertain = nil }
+                submit()
+            case .failure:
+                completion(.failure(.invalidResponse))
+            }
+        }
     }
 
     func scheduleSticker(
@@ -854,6 +928,7 @@ final class ChatScheduledMessageSendCoordinator {
     private func submitPrepared(
         _ payload: XMPPMessage, owner: String, conversation: String,
         conversationType: ClientSynchronizationManager.ConversationType, deliverAt: Date,
+        selection: AttachmentSelection? = nil,
         completion: @escaping (Result<Void, XMPPMessageScheduleManager.ScheduleError>) -> Void
     ) {
         if conversationType == .omemo {
@@ -865,8 +940,8 @@ final class ChatScheduledMessageSendCoordinator {
         service.schedulePreparedMessage(
             payload, owner: owner, conversation: conversation, conversationType: conversationType,
             deliverAt: deliverAt
-        ) { [service] result in
-            guard case .failure(let error) = result, conversationType == .regular,
+        ) { [self] result in
+            guard case .failure(let error) = result, conversationType == .regular || conversationType == .group,
                   let origin = getOriginId(payload), !origin.isEmpty else {
                 completion(result.map { _ in () })
                 return
@@ -874,22 +949,35 @@ final class ChatScheduledMessageSendCoordinator {
             switch error {
             case .timeout, .disconnected, .invalidResponse:
                 // A missing IQ reply can follow an accepted schedule. The server lists the original stanza.
-                let once = ScheduledMessageIQCompletion<Void>(callback: completion)
-                let query = service.listScheduledMessages(owner: owner, conversation: conversation,
-                    conversationType: conversationType) { listed in
-                    let found = (try? listed.get())?.contains { entry in
-                        guard entry.conversation == conversation, entry.conversationType == conversationType,
-                              abs(entry.deliverAt.timeIntervalSince(deliverAt)) < 1,
-                              let message = try? XMPPMessage(xmlString: entry.messageXML) else { return false }
-                        return getOriginId(message) == origin
-                    } == true
-                    once.resolve(found ? .success(()) : .failure(error))
+                checkQueue(owner: owner, conversation: conversation, type: conversationType, origin: origin,
+                           date: deliverAt) { [self] listed in
+                    let found = (try? listed.get()) == true
+                    if !found, let selection {
+                        receiptLock.withLock { uncertain = (selection, origin) }
+                    }
+                    completion(found ? .success(()) : .failure(error))
                 }
-                if query == nil { once.resolve(.failure(error)) }
             default:
                 completion(.failure(error))
             }
         }
+    }
+
+    private func checkQueue(owner: String, conversation: String, type: ClientSynchronizationManager.ConversationType,
+                            origin: String, date: Date,
+                            completion: @escaping (Result<Bool, XMPPMessageScheduleManager.ScheduleError>) -> Void) {
+        let once = ScheduledMessageIQCompletion<Bool>(callback: completion)
+        let query = service.listScheduledMessages(owner: owner, conversation: conversation, conversationType: type) { listed in
+            once.resolve(listed.map { entries in
+                entries.contains { entry in
+                    guard entry.conversation == conversation, entry.conversationType == type,
+                          abs(entry.deliverAt.timeIntervalSince(date)) < 1,
+                          let message = try? XMPPMessage(xmlString: entry.messageXML) else { return false }
+                    return getOriginId(message) == origin
+                }
+            })
+        }
+        if query == nil { once.resolve(.failure(.sendRejected)) }
     }
 
     @discardableResult
@@ -987,7 +1075,9 @@ enum ScheduledMessageXMLPreviewParser {
         guard let body = children.first(where: { $0.localName == bodyElementName && ($0.uri == nil || $0.uri == SCEReceivePolicy.client) }) else {
             return ""
         }
-        return body.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = body.stringValue ?? ""
+        return PushNotificationArchiveParser.spoilerPreview(body: text, references: children.filter { $0.localName == "reference" })
+            ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1012,7 +1102,7 @@ enum ScheduledMessagesListModel {
                     status: $0.status,
                     bodyPreview: ScheduledMessageContent.read(
                         messageXML: displayXML, owner: owner, conversation: conversation
-                    )?.body ?? ScheduledMessageXMLPreviewParser.bodyPreview(from: displayXML),
+                    )?.previewBody ?? ScheduledMessageXMLPreviewParser.bodyPreview(from: displayXML),
                     owner: $0.owner,
                     conversation: $0.conversation,
                     conversationType: $0.conversationType,

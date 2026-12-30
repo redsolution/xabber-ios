@@ -53,6 +53,11 @@ struct InlineAttachmentRepresentedRequest: Hashable {
 //}
 
 public class InlineAttachmentView: ModernContainerView {
+    override func setupBackground() {
+        // A mixed album clips both transparent renderers with one shared mask.
+        if !(superview is InlineMediaGridView) { super.setupBackground() }
+    }
+
     struct GridItem {
         let cell: CGRect
         let url: URL?
@@ -111,6 +116,8 @@ final class SensitiveMediaOverlayView: UIControl {
         label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
         label.numberOfLines = 1
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
         label.layer.borderColor = UIColor.white.withAlphaComponent(0.8).cgColor
         label.layer.borderWidth = 1
         label.layer.cornerRadius = 12
@@ -139,6 +146,8 @@ final class SensitiveMediaOverlayView: UIControl {
     }
 
     override func layoutSubviews() {
+        titleLabel.isHidden = bounds.width < 100 || bounds.height < 88
+        bodyLabel.isHidden = bounds.width < 150 || bounds.height < 144
         super.layoutSubviews()
         blurOverlay.frame = bounds
     }
@@ -153,14 +162,17 @@ final class SensitiveMediaOverlayView: UIControl {
         stack.addArrangedSubview(titleLabel)
         stack.addArrangedSubview(bodyLabel)
         stack.addArrangedSubview(viewLabel)
+        let minimumWidth = viewLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
+        let minimumHeight = viewLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)
+        minimumWidth.priority = .defaultHigh
+        minimumHeight.priority = .defaultHigh
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
-            viewLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
-            viewLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
+            minimumWidth, minimumHeight
         ])
     }
 }

@@ -4,6 +4,47 @@ import RealmSwift
 
 final class ChatArchiveEnginePresentationTests: XCTestCase {
     @MainActor
+    func testScrollDownAnimatesOnlyTheRequestedLatestWindowOnce() throws {
+        let controller = try controllerWithCommittedMessage()
+        controller.timelineSession = nil
+        let previousUsers = AccountManager.shared.users
+        let account = Account(jid: controller.owner, queue: DispatchQueue(label: "ScrollDownLatest"))
+        AccountManager.shared.users = [account]
+        defer {
+            controller.stopArchiveEnginePresentationSubscription()
+            account.messages.updateSendingMessagesTimer?.invalidate()
+            AccountManager.shared.users = previousUsers
+        }
+
+        XCTAssertNil(controller.takeScrollDownTransition(request: nil, reduceMotion: false))
+        controller.scrollToLatestFromScrollDownButton(animated: true)
+        XCTAssertTrue(controller.hasPendingScrollDownTransition)
+        let transition = try XCTUnwrap(controller.takeScrollDownTransition(request: nil, reduceMotion: false))
+        XCTAssertEqual(transition.type, .push)
+        XCTAssertEqual(transition.subtype, .fromTop)
+        XCTAssertFalse(controller.hasPendingScrollDownTransition)
+        XCTAssertNil(controller.takeScrollDownTransition(request: nil, reduceMotion: false))
+
+        controller.scrollToLatestFromScrollDownButton(animated: true)
+        controller.archiveWindowIntent = ChatArchiveWindowPresentationPolicy.latestTargetIntent(conversation: conversation)
+        XCTAssertNil(controller.takeScrollDownTransition(request: nil, reduceMotion: false))
+    }
+
+    @MainActor
+    func testUnreadScrollDownAnimatesOnlyWithButtonHooksAndMotionEnabled() throws {
+        let controller = try controllerWithCommittedMessage()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "10")
+        controller.pendingOpenMessageRequest = request
+        XCTAssertNil(controller.takeScrollDownTransition(request: request, reduceMotion: false))
+        controller.activeAnchorExecutionHooks = ChatAnchorExecutionHooks(
+            direction: .down, animatedScroll: true, onFailed: nil, onPositioned: nil
+        )
+        XCTAssertTrue(controller.hasPendingScrollDownTransition)
+        XCTAssertNil(controller.takeScrollDownTransition(request: request, reduceMotion: true))
+        XCTAssertNotNil(controller.takeScrollDownTransition(request: request, reduceMotion: false))
+    }
+
+    @MainActor
     func testScrollDownVisibilityChangesBeforeScrollingStops() throws {
         let controller = try controllerWithCommittedMessage()
         let collection = controller.messagesCollectionView

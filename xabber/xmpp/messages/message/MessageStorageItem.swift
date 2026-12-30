@@ -37,6 +37,20 @@ enum GroupMessageMentionIntent: Equatable, Sendable {
 enum GroupMessageMentionsCodec {
     private static let groupsNamespace = "https://xabber.com/protocol/groups"
 
+    /// A persisted role describes what was selected, not the current permission.
+    /// Consult the same account's live group projection again at each send boundary.
+    static func canSubmit(_ intent: GroupMessageMentionIntent?, role: GroupMemberRole?,
+                          owner: String, groupJID: String, type: ClientSynchronizationManager.ConversationType,
+                          in realm: Realm) -> Bool {
+        guard intent == .all else { return intent != .invalid }
+        guard type == .group, role == .admin || role == .owner,
+              let group = try? GroupRepository(realm: realm).projection(owner: owner, groupJID: groupJID),
+              group.state.isActive, !group.state.isDeleted, group.capabilities.sendMessages,
+              group.state.snapshot.parentJID?.isEmpty != false, let selfID = group.selfMemberID,
+              let current = group.state.members.first(where: { $0.id == selfID })?.role else { return false }
+        return current == .admin || current == .owner
+    }
+
     static func decode(from message: DDXMLElement) -> GroupMessageMentionIntent {
         let namedContainers = directChildren(of: message).filter { $0.name == "mentions" }
         let containers = namedContainers.filter { effectiveNamespace(of: $0) == groupsNamespace }
@@ -180,7 +194,7 @@ enum GroupMessageMentionsCodec {
         return uriMemberID
     }
 
-    private static func canonicalMentionMemberID(from uri: String) -> String? {
+    static func canonicalMentionMemberID(from uri: String) -> String? {
         guard uri.hasPrefix("xmpp:") else { return nil }
         let addressAndQuery = uri.dropFirst("xmpp:".count)
         let parts = addressAndQuery.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
@@ -1007,6 +1021,7 @@ class MessageStorageItem: Object {
     override static func ignoredProperties() -> [String] {
         return [
             "originalStanza",
+            "archiveNotification",
             "incomingEncryption",
             "incomingReplayFingerprint",
             "forceUnreadState",
@@ -1025,6 +1040,7 @@ class MessageStorageItem: Object {
         ]
     }
     
+    var archiveNotification: ArchiveNotificationIdentity?
     var originalStanza: XMPPMessage? = nil
     var incomingEncryption: MessageEncryptionProvenance = .plaintext
     /// A query-local identity selection failure; never persisted as authority.
@@ -1215,6 +1231,10 @@ class MessageStorageItem: Object {
     /// metadata retain their stored text verbatim for backward compatibility.
     var userVisibleBody: String {
         semanticSystemMessageBody ?? body
+    }
+
+    var previewBody: String {
+        ChatSpoilers.preview(userVisibleBody, references: references.toArray() + storedDisplayMarkup(spoilersOnly: true))
     }
 
     var messageWarningText: String? {
@@ -1449,6 +1469,8 @@ class MessageStorageItem: Object {
         if let semanticSystemMessageBody {
             return semanticSystemMessageBody
         }
+        let preview = previewBody
+        if preview != body { return preview }
         let rawBody = legacyBody.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty ? legacyBody : body
         if rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty {
             return rawBody
@@ -1507,7 +1529,7 @@ class MessageStorageItem: Object {
                     }
                     return FileAttachment(primary: item.primary, url: url, size: Double(item.sizeInBytesRaw), name: item.filename ?? item.name ?? "file", mimeType: item.mimeType, downloaded: item.isDownloaded)
                 }
-                resultBody += userVisibleBody.trimmingCharacters(in: .whitespacesAndNewlines)
+                resultBody += previewBody.trimmingCharacters(in: .whitespacesAndNewlines)
                 if resultBody.isEmpty {
                     if images.count > 0 {
                         return true
@@ -1590,7 +1612,7 @@ class MessageStorageItem: Object {
                     return FileAttachment(primary: item.primary, url: url, size: Double(item.sizeInBytesRaw), name: item.filename ?? item.name ?? "file", mimeType: item.mimeType, downloaded: item.isDownloaded)
                 }
                 let locations = visibleGeolocReferences
-                resultBody += userVisibleBody.trimmingCharacters(in: .whitespacesAndNewlines)
+                resultBody += previewBody.trimmingCharacters(in: .whitespacesAndNewlines)
                 if resultBody.isEmpty {
                     
                     if images.count == 1 {
@@ -1758,6 +1780,64 @@ class MessageStorageItem: Object {
         }
     }
     
+    /// Pending sends can still carry escaped wire offsets. Recover the display
+    /// projection from the exact authored stanza without modifying retry data.
+    func referencesForEditing() -> [MessageReferenceStorageItem] {
+        let saved = references.toArray()
+        guard outgoing, conversationType == .regular, displayAs == .text, !isDeleted,
+              !isLocallyHiddenByReport, deleteState == .visible, inlineForwards.isEmpty,
+              saved.allSatisfy({ $0.kind == .markup && !$0.isLocallyHiddenByReport }),
+              let realm, let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
+              stored.owner == owner, stored.messageId == messageId, stored.stanza.utf8.count <= 262144,
+              let source = try? ForwardStanzaCompatibility.message(xml: stored.stanza),
+              source.type == "chat", source.from?.bare == owner, source.to?.bare == opponent,
+              RewriteV3.origin(in: source) == messageId, !SCEReceivePolicy.containsOMEMO2(source),
+              source.element(forName: "encrypted") == nil, source.body?.utf8.elementsEqual(body.utf8) == true
+        else { return saved }
+        let markup = SCEReceivePolicy.children(of: source, named: "reference", xmlns: "https://xabber.com/protocol/references")
+        guard !markup.isEmpty, markup.allSatisfy({ getReferenceType($0) == "markup" }) else { return saved }
+        let parsed = parseReferences(source, primary: primary, jid: opponent, owner: owner, sourceDate: sentDate)
+        return parsed.count == markup.count && parsed.count >= saved.count ? parsed : saved
+    }
+
+    /// Older rows may retain the stanza but lack structural decorations.
+    /// Recover presentation only. Preview destinations must already appear in the unchanged body.
+    func storedDisplayMarkup(spoilersOnly: Bool = false, includePreviews: Bool = false) -> [MessageReferenceStorageItem] {
+        guard displayAs == .text, conversationType == .regular, !body.isEmpty,
+              !isDeleted, deleteState == .visible, !isLocallyHiddenByReport, editDate == nil,
+              inlineForwards.isEmpty, references.allSatisfy({
+                  !$0.isLocallyHiddenByReport && [.markup, .mention].contains($0.kind)
+                      && !$0.metadata_.contains("markupLeaves")
+              }),
+              !primary.isEmpty, !messageId.isEmpty, let realm,
+              realm.schema[MessageStanzaStorageItem.className()] != nil,
+              let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
+              stored.owner == owner, stored.messageId == messageId,
+              stored.stanza.utf8.count <= 262144,
+              stored.stanza.contains(spoilersOnly ? "spoiler" : "https://xabber.com/protocol/markup")
+                || (includePreviews && stored.stanza.contains("https://xabber.com/protocol/ogp")),
+              let stanza = try? XMPPMessage(xmlString: stored.stanza),
+              stanza.attributeStringValue(forName: "type") == "chat",
+              stanza.from?.bare == (outgoing ? owner : opponent),
+              stanza.to?.bare == (outgoing ? opponent : owner),
+              stanza.element(forName: "encrypted") == nil, !SCEReceivePolicy.containsOMEMO2(stanza),
+              let original = SCEReceivePolicy.children(of: stanza, named: "body", xmlns: "jabber:client").first?.stringValue,
+              original.utf8.elementsEqual(body.utf8),
+              SCEReceivePolicy.children(of: stanza, named: "reference", xmlns: "https://xabber.com/protocol/references")
+                .allSatisfy({ ["markup", "ogp"].contains(getReferenceType($0) ?? "") }) else { return [] }
+
+        return parseReferences(stanza, primary: primary, jid: opponent, owner: owner, sourceDate: sentDate)
+            .compactMap { reference in
+                if reference.kind == .ogp, includePreviews, !spoilersOnly { return reference }
+                guard reference.kind == .markup else { return nil }
+                let fields = MessageMarkup.fields(in: reference.metadata)
+                guard !fields.isEmpty else { return nil }
+                reference.metadata = ["structure": fields]
+                reference.url = nil
+                return reference
+            }
+    }
+
     /// Older clients could store a sticker as its emoji fallback while retaining
     /// the original plaintext stanza. Rebuild only the display reference.
     func recoverStoredStickerReference() -> MessageReferenceStorageItem? {
@@ -1918,7 +1998,7 @@ class MessageStorageItem: Object {
         self.references.removeAll()
         self.references.append(objectsIn: parsedReferences)
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
-        self.body = normalizedIncomingTextBody(from: messageContainer)
+        self.body = normalizedIncomingTextBody(from: messageContainer, alignReferences: true)
         self.legacyBody = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client").first?.stringValue ?? ""
         if messageContainer.from == nil {
             messageContainer.addAttribute(withName: "from", stringValue: outgoing ? owner : opponent)
@@ -1949,7 +2029,7 @@ class MessageStorageItem: Object {
         self.botKeyboardCallbackSourceID = Self.botCallbackSourceID(messageContainer)
         self.botKeyboardRevision = self.references.contains(where: { $0.botKeyboard != nil }) ? 1 : 0
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
-        self.body = normalizedIncomingTextBody(from: content)
+        self.body = normalizedIncomingTextBody(from: content, alignReferences: true)
         if messageContainer.from == nil {
             messageContainer.addAttribute(withName: "from", stringValue: outgoing ? owner : opponent)
         }
@@ -2591,7 +2671,7 @@ class MessageStorageItem: Object {
         chat.lastVisibleMessageDate = nil
     }
 
-    internal func normalizedIncomingTextBody(from messageContainer: XMPPMessage) -> String {
+    internal func normalizedIncomingTextBody(from messageContainer: XMPPMessage, alignReferences: Bool = false) -> String {
         let strippedBody = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client")
             .first?.stringValue?.xmlEscaping(reverse: false)
             .excludeFromBody(
@@ -2600,8 +2680,32 @@ class MessageStorageItem: Object {
                 groupchat: nil
             ) ?? ""
 
+        func aligned(_ body: String, removedPrefix: Int) -> String {
+            if alignReferences {
+                let length = body.utf16.count
+                for ref in references where [.markup, .mention, .quote].contains(ref.kind) {
+                    ref.begin = min(length, max(0, ref.begin - removedPrefix))
+                    ref.end = min(length, max(0, ref.end - removedPrefix))
+                }
+            }
+            return body
+        }
         guard conversationTypeByMessage(messageContainer) == .group else {
-            return strippedBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Trim only whitespace outside code, including separators left by file fallbacks.
+            let code = references.filter { $0.kind == .markup && MessageMarkup.isSource(MessageMarkup.fields(in: $0.metadata)) }
+            if let first = code.map({ $0.begin }).min(), let last = code.map({ $0.end }).max() {
+                let source = strippedBody as NSString
+                let visible = source.rangeOfCharacter(from: .whitespacesAndNewlines.inverted)
+                let tail = source.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards)
+                let start = min(first, visible.location)
+                let end = max(last, tail.location == NSNotFound ? 0 : NSMaxRange(tail))
+                if start >= 0, start < end, end <= source.length {
+                    return aligned(source.substring(with: NSRange(location: start, length: end - start)), removedPrefix: start)
+                }
+            }
+            let text = strippedBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            let leading = strippedBody.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }
+            return aligned(text, removedPrefix: leading.reduce(0) { $0 + $1.utf16.count })
         }
 
         guard let authorName = resolvedGroupchatAuthorDisplayName(
@@ -2616,7 +2720,7 @@ class MessageStorageItem: Object {
             return strippedBody
         }
 
-        return String(strippedBody.dropFirst(prefix.count))
+        return aligned(String(strippedBody.dropFirst(prefix.count)), removedPrefix: prefix.utf16.count)
     }
 
     public final func save(commitTransaction: Bool, silentNotifications: Bool = false) -> Bool {
@@ -2659,6 +2763,22 @@ class MessageStorageItem: Object {
         return false
     }
     
+    /// Direct media rows stay on screen during an upload. Their local ranges
+    /// use UTF-16. Keep the original escaped bounds for a retry after relaunch.
+    /// Prepared forwards already have a separate, complete wire stanza.
+    func projectAttachmentCaptionForDisplay() {
+        guard conversationType == .group,
+              references.contains(where: { [.media, .voice].contains($0.kind) }) else { return }
+        for reference in references where reference.kind == .mention {
+            guard reference.metadata?["captionWireRange"] == nil,
+                  let range = ComposerMentionRangeCodec.rawRange(for: reference.range, in: body) else { continue }
+            var metadata = reference.metadata ?? [:]
+            metadata["captionWireRange"] = [reference.begin, reference.end]
+            reference.metadata = metadata
+            reference.range = range
+        }
+    }
+
     func createReferences() -> [DDXMLElement] {
         var out: [DDXMLElement] = []
         
@@ -2673,8 +2793,9 @@ class MessageStorageItem: Object {
             let referenceElement = DDXMLElement(name: "reference",
                                                 xmlns: "https://xabber.com/protocol/references")
             referenceElement.addAttribute(withName: "type", stringValue: reference.xmlType)
-            referenceElement.addAttribute(withName: "begin", integerValue: reference.begin)
-            referenceElement.addAttribute(withName: "end", integerValue: reference.end)
+            let captionRange = reference.kind == .mention ? reference.metadata?["captionWireRange"] as? [Int] : nil
+            referenceElement.addAttribute(withName: "begin", integerValue: captionRange?.first ?? reference.begin)
+            referenceElement.addAttribute(withName: "end", integerValue: captionRange?.last ?? reference.end)
             switch reference.kind {
                 case .sticker:
                     guard let sticker = ChatStickerWireCodec.stickerElement(for: reference) else { return }
@@ -2897,11 +3018,15 @@ class MessageStorageItem: Object {
                     return
                 case .forwardContactData:
                     return
-                case .keyboard:
-                    // Incoming interactive references are never re-created by
+                case .ogp, .keyboard:
+                    // Incoming previews and keyboards are never re-created by
                     // the ordinary outgoing reference serializer.
                     return
                 case .markup:
+                    for xml in reference.metadata?["markupLeaves"] as? [String] ?? [] {
+                        guard let child = MessageMarkup.outgoingLeaf(xml) else { continue }
+                        referenceElement.addChild(child)
+                    }
                     for style in reference.metadata?["styles"] as? [String] ?? [] {
                         if ["bold", "underline", "strike", "italic"].contains(style) {
                             referenceElement.addChild(DDXMLElement(name: style, xmlns: "https://xabber.com/protocol/markup"))
@@ -2943,6 +3068,11 @@ class MessageStorageItem: Object {
         }
         
         return out
+    }
+
+    func canSendGroupMention(in realm: Realm) -> Bool {
+        GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+            owner: owner, groupJID: opponent, type: conversationType, in: realm)
     }
 
     func createMentionsElement() -> DDXMLElement? {
@@ -3018,9 +3148,9 @@ class MessageStorageItem: Object {
             return string
         }
         let mentionColor = AccountColorManager.shared.palette(for: owner).tint700
-        let formattedReferences = Array(references).compactMap { reference -> ChatAttributedBodyReference? in
+        let formattedReferences = (Array(references) + storedDisplayMarkup(spoilersOnly: true)).compactMap { reference -> ChatAttributedBodyReference? in
             guard !reference.isLocallyHiddenByReport,
-                  reference.kind == .markup || reference.kind == .mention else {
+                  [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil
             }
             return ChatAttributedBodyReference(
@@ -3263,7 +3393,7 @@ struct ArchivePlaintextMAMSource {
               let kind = getReferenceType(element) else { return false }
         let markup = "https://xabber.com/protocol/markup"
         if kind == "markup" {
-            return ["bold", "underline", "strike", "italic", "link"].contains {
+            return (["bold", "underline", "strike", "italic", "link"] + MessageMarkup.structural).contains {
                 !SCEReceivePolicy.children(of: element, named: $0, xmlns: markup).isEmpty }
         }
         if kind == "mention" {

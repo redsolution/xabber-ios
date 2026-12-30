@@ -67,11 +67,14 @@ struct ChatMessageLayout: Equatable {
     var forwardsContainerViewSize: CGSize
     var forwardsInlineViewSize: [MessageAttachmentSizes]
     var audioInlineViewSize: CGSize
+    var mediaGrid: ChatMediaGridLayout = .empty
     var imagesInlineViewSize: CGSize
     var videosInlineViewSize: CGSize
     var locationsInlineViewSize: CGSize
     var contactsInlineViewSize: CGSize
     var filesInlineViewSize: CGSize
+    var linkPreviewLayouts: [ChatLinkPreviewLayout] = []
+    var linkPreviewFallbacks: [Int: ChatLinkPreviewLayout] = [:]
     var textInlineViewSize: CGSize
     var warningInlineViewSize: CGSize
     var botKeyboardInlineViewSize: CGSize
@@ -90,6 +93,16 @@ struct ChatMessageLayout: Equatable {
 
     static func empty(cellSize: CGSize) -> ChatMessageLayout {
         ChatMessageLayout(cellSize: cellSize)
+    }
+
+    mutating func reserveAvatarSpaceIfNeeded(for message: MessageType) {
+        guard message.reservesAvatarSpace else { return }
+        avatarSize = ChatMessageBubbleGeometry.avatarSize
+        avatarPosition = AvatarPosition(horizontal: .cellLeading, vertical: avatarPosition.vertical)
+        messageContainerMargin.left = ChatMessageBubbleGeometry.avatarInset
+        if message.withAvatar {
+            cellSize.height = max(cellSize.height, avatarSize.height + 4)
+        }
     }
 
     /// Constant-time emergency geometry for tests and defensive recovery when
@@ -115,9 +128,7 @@ struct ChatMessageLayout: Equatable {
         layout.messageContainerPadding = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
         layout.messageLabelInsets = UIEdgeInsets(top: 0, left: 6, bottom: 2, right: 6)
         layout.tailWidth = CommonMessageSizeCalculator.tailWidth
-        if message.reservesAvatarSpace {
-            layout.avatarSize = CGSize(square: 32)
-        }
+        layout.reserveAvatarSpaceIfNeeded(for: message)
         return layout
     }
 
@@ -169,11 +180,13 @@ struct ChatMessageLayout: Equatable {
         self.forwardsContainerViewSize = attributes.forwardsContainerViewSize
         self.forwardsInlineViewSize = attributes.forwardsInlineViewSize
         self.audioInlineViewSize = attributes.audioInlineViewSize
+        self.mediaGrid = attributes.mediaGrid
         self.imagesInlineViewSize = attributes.imagesInlineViewSize
         self.videosInlineViewSize = attributes.videosInlineViewSize
         self.locationsInlineViewSize = attributes.locationsInlineViewSize
         self.contactsInlineViewSize = attributes.contactsInlineViewSize
         self.filesInlineViewSize = attributes.filesInlineViewSize
+        self.linkPreviewLayouts = attributes.linkPreviewLayouts
         self.textInlineViewSize = attributes.textInlineViewSize
         self.warningInlineViewSize = attributes.warningInlineViewSize
         self.botKeyboardInlineViewSize = attributes.botKeyboardInlineViewSize
@@ -204,11 +217,13 @@ struct ChatMessageLayout: Equatable {
         attributes.forwardsContainerViewSize = forwardsContainerViewSize
         attributes.forwardsInlineViewSize = forwardsInlineViewSize
         attributes.audioInlineViewSize = audioInlineViewSize
+        attributes.mediaGrid = mediaGrid
         attributes.imagesInlineViewSize = imagesInlineViewSize
         attributes.videosInlineViewSize = videosInlineViewSize
         attributes.locationsInlineViewSize = locationsInlineViewSize
         attributes.contactsInlineViewSize = contactsInlineViewSize
         attributes.filesInlineViewSize = filesInlineViewSize
+        attributes.linkPreviewLayouts = linkPreviewLayouts
         attributes.textInlineViewSize = textInlineViewSize
         attributes.warningInlineViewSize = warningInlineViewSize
         attributes.botKeyboardInlineViewSize = botKeyboardInlineViewSize
@@ -491,6 +506,14 @@ private enum ChatMessageLayoutRevision {
         hasher.combine(message.tailed)
         hasher.combine(String(describing: message.indicator))
         hasher.combine(message.messageWarningText)
+        for card in message.linkPreviews {
+            hasher.combine(card.url.absoluteString)
+            hasher.combine(card.title)
+            hasher.combine(card.description)
+            hasher.combine(card.image?.absoluteString)
+            hasher.combine(card.width)
+            hasher.combine(card.height)
+        }
         hasher.combine(message.botKeyboardPreviewEnabled)
         hasher.combine(message.botKeyboardPreviewTapEnabled)
         hasher.combine(String(message.botKeyboardRevision))
@@ -507,11 +530,13 @@ private enum ChatMessageLayoutRevision {
         combine(message.timeMarkerText, into: &hasher)
         message.images.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
         message.videos.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
@@ -564,11 +589,13 @@ private enum ChatMessageLayoutRevision {
         combine(attachment.timeMarker, into: &hasher)
         attachment.images.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
         attachment.videos.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
@@ -598,6 +625,9 @@ private enum ChatMessageLayoutRevision {
             if let paragraph = attributes[.paragraphStyle] as? NSParagraphStyle {
                 hasher.combine(Double(paragraph.lineSpacing))
                 hasher.combine(Double(paragraph.paragraphSpacing))
+                hasher.combine(Double(paragraph.paragraphSpacingBefore))
+                hasher.combine(Double(paragraph.firstLineHeadIndent))
+                hasher.combine(Double(paragraph.headIndent))
                 hasher.combine(paragraph.alignment.rawValue)
                 hasher.combine(paragraph.lineBreakMode.rawValue)
             }

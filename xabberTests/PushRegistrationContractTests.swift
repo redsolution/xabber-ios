@@ -56,11 +56,11 @@ final class PushRegistrationContractTests: XCTestCase {
         XCTAssertEqual(enable.attributeStringValue(forName: "node"), manager.node)
         XCTAssertEqual(enable.attributeStringValue(forName: "mode"), "summary")
         XCTAssertEqual(enable.elements(forName: "encryption").count, 1)
-        XCTAssertNil(enable.element(forName: "security"))
+        XCTAssertTrue(enable.element(forName: "security") == nil)
         XCTAssertEqual(encryption.attributeStringValue(forName: "algorithm"), "urn:xmpp:ciphers:aes-256-cbc")
         XCTAssertNil(encryption.attributeStringValue(forName: "cipher"))
         XCTAssertEqual(encryption.elements(forName: "key").count, 1)
-        XCTAssertNil(encryption.element(forName: "encryption-key"))
+        XCTAssertTrue(encryption.element(forName: "encryption-key") == nil)
         let encodedKey = try XCTUnwrap(encryption.element(forName: "key", xmlns: manager.getPrimaryNamespace())?.stringValue)
         XCTAssertEqual(Data(base64Encoded: encodedKey)?.count, 32)
     }
@@ -294,12 +294,12 @@ final class PushRegistrationContractTests: XCTestCase {
             let key = try XCTUnwrap(enable.element(forName: "encryption", xmlns: manager.getPrimaryNamespace())?
                 .element(forName: "key", xmlns: manager.getPrimaryNamespace())?.stringValue)
             XCTAssertEqual(enable.attributeStringValue(forName: "mode"), expectedMode)
-            XCTAssertEqual(key, encodedKey)
-            XCTAssertEqual(Data(base64Encoded: key), bytes)
+            XCTAssertTrue(key == encodedKey)
+            XCTAssertTrue(Data(base64Encoded: key) == bytes)
         }
         let stored = try CredentialsManager.shared.getPushCredentials(for: node)
         XCTAssertEqual(stored.keyEncoding, .base64)
-        XCTAssertEqual(stored.secret, encodedKey)
+        XCTAssertTrue(stored.secret == encodedKey)
         XCTAssertTrue(manager.read(withIQ: try response(id: requestID(stream, index: 1), body: "")))
     }
 
@@ -469,12 +469,12 @@ final class PushRegistrationContractTests: XCTestCase {
             $0.element(forName: "enable", xmlns: manager.getPrimaryNamespace()) != nil
         }.dropFirst().first?.element(forName: "enable")?.element(forName: "encryption", xmlns: manager.getPrimaryNamespace())?
             .element(forName: "key", xmlns: manager.getPrimaryNamespace())?.stringValue)
-        XCTAssertEqual(Data(base64Encoded: refreshKey), firstKey.map { Data($0) })
+        XCTAssertTrue(Data(base64Encoded: refreshKey) == firstKey.map { Data($0) })
         XCTAssertTrue(manager.read(withIQ: try response(id: requestID(stream, index: 1), body: self.grant())))
         XCTAssertEqual(initialCallbacks, [true])
         XCTAssertEqual(refreshCallbacks, [true])
         let updated = try CredentialsManager.shared.getPushCredentials(for: node)
-        XCTAssertEqual(updated.keyBytes, firstKey)
+        XCTAssertTrue(updated.keyBytes == firstKey)
         XCTAssertEqual(updated.httpArchive, grant, "Legacy inline forms cannot renew an HTTP IQ grant")
     }
 
@@ -645,7 +645,7 @@ final class PushRegistrationContractTests: XCTestCase {
         XCTAssertTrue(manager.enabled)
         XCTAssertFalse(manager.httpPreviewReady)
         let saved = try CredentialsManager.shared.getPushCredentials(for: node)
-        XCTAssertEqual(saved.keyBytes, key)
+        XCTAssertTrue(saved.keyBytes == key)
         XCTAssertEqual(saved.httpArchive, expired)
     }
 
@@ -691,6 +691,10 @@ final class PushRegistrationContractTests: XCTestCase {
     private func fixture() -> (PushNotificationsManager, CapturingStream, String) {
         let node = freshNode()
         let manager = PushNotificationsManager(withOwner: owner)
+        // A hosted test has no entitlement to the app's live invalidation directory.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        manager.tokenInvalidationStore = PushTokenInvalidationStore(directory: directory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         manager.payloadModeProvider = { .full }
         manager.node = node
         manager.service = pushService

@@ -226,6 +226,29 @@ enum ChatAnchorCenteringPolicy {
 }
 
 enum ChatAnchorContentOffsetPolicy {
+    static func mentionCenteredOffsetY(
+        targetFrame: CGRect,
+        fragmentMidY: CGFloat?,
+        viewportHeight: CGFloat,
+        contentHeight: CGFloat,
+        viewportInsets: UIEdgeInsets,
+        adjustedContentInsets: UIEdgeInsets
+    ) -> CGFloat {
+        let visibleHeight = max(0, viewportHeight - viewportInsets.top - viewportInsets.bottom)
+        let midpoint: CGFloat
+        if targetFrame.height > visibleHeight, let fragmentMidY,
+           targetFrame.minY...targetFrame.maxY ~= fragmentMidY {
+            midpoint = fragmentMidY
+        } else {
+            midpoint = targetFrame.midY
+        }
+        return centeredOffsetY(
+            targetMidY: midpoint + (viewportInsets.bottom - viewportInsets.top) / 2,
+            viewportHeight: viewportHeight, contentHeight: contentHeight,
+            adjustedContentInsets: adjustedContentInsets
+        )
+    }
+
     static func centeredOffsetY(
         targetMidY: CGFloat,
         viewportHeight: CGFloat,
@@ -316,7 +339,34 @@ enum ChatRetainedMessageAnchorPolicy {
     }
 }
 
+/// The clock starts on presentation, not on request admission. A new request
+/// gets a new identity even if it points to the same message.
+final class ChatMentionHighlight {
+    let primary: String
+    weak var cell: MessageContentCell?
+    weak var overlay: UIView?
+    var started = false
+    var updating = false
+    var lastTargetOffsetY: CGFloat?
+
+    init(primary: String) {
+        self.primary = primary
+    }
+}
+
 enum ChatAnchorHighlightOverlay {
+    private final class Overlay: UIView {
+        var onSizeChange: (() -> Void)?
+        var previousSize: CGSize = .zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard previousSize != bounds.size else { return }
+            previousSize = bounds.size
+            onSizeChange?()
+        }
+    }
+
     private static let tag = 0xA11D10
     private static let accessibilityPrefix = "chat-anchor-highlight:"
 
@@ -324,11 +374,14 @@ enum ChatAnchorHighlightOverlay {
     static func install(
         on cell: MessageContentCell,
         primary: String,
-        revision: String? = nil
+        revision: String? = nil,
+        onSizeChange: (() -> Void)? = nil
     ) -> UIView {
         remove(from: cell)
 
-        let overlay = UIView(frame: cell.contentView.bounds)
+        let overlay = Overlay(frame: cell.contentView.bounds)
+        overlay.previousSize = overlay.bounds.size
+        overlay.onSizeChange = onSizeChange
         overlay.tag = tag
         overlay.accessibilityIdentifier = accessibilityPrefix + primary
         overlay.accessibilityValue = revision

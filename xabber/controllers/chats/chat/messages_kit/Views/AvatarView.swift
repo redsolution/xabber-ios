@@ -53,24 +53,34 @@ open class AvatarView: UIImageView {
 
     private var radius: CGFloat?
 
+    private weak var installedMask: UIImageView?
+    private var installedMaskName: String?
+
+    private func applyMask(_ name: String) {
+        // AppearanceCoordinator updates the manager when the profile changes.
+        // Reading the appearance document on every frame setter blocks layout.
+        if name == "square_32pt" || name == "square_48pt" {
+            if mask != nil { mask = nil }
+            installedMaskName = nil
+        } else if installedMaskName != name || installedMask == nil || mask !== installedMask {
+            let view = UIImageView(image: imageLiteral(name))
+            mask = view
+            installedMask = view
+            installedMaskName = name
+        }
+        installedMask?.frame = bounds
+    }
+
     // MARK: - Overridden Properties
     open override var frame: CGRect {
         didSet {
-            if AccountMasksManager.shared.load() != "square" {
-                self.mask = UIImageView(image: imageLiteral( AccountMasksManager.shared.mask32pt))
-            } else {
-                self.mask = nil
-            }
+            applyMask(AccountMasksManager.shared.mask32pt)
         }
     }
 
     open override var bounds: CGRect {
         didSet {
-            if AccountMasksManager.shared.load() != "square" {
-                self.mask = UIImageView(image: imageLiteral( AccountMasksManager.shared.mask32pt))
-            } else {
-                self.mask = nil
-            }
+            applyMask(AccountMasksManager.shared.mask32pt)
         }
     }
 
@@ -87,11 +97,7 @@ open class AvatarView: UIImageView {
     private func setImageFrom(initials: String?) {
         guard let initials = initials else { return }
         image = getImageFrom(initials: initials)
-        if AccountMasksManager.shared.load() != "square" {
-            mask = UIImageView(image: imageLiteral( AccountMasksManager.shared.mask32pt))
-        } else {
-            mask = nil
-        }
+        applyMask(AccountMasksManager.shared.mask32pt)
     }
 
     private func getImageFrom(initials: String) -> UIImage {
@@ -173,11 +179,7 @@ open class AvatarView: UIImageView {
         contentMode = .scaleAspectFill
         layer.masksToBounds = true
         clipsToBounds = true
-        if AccountMasksManager.shared.load() != "square" {
-            mask = UIImageView(image: imageLiteral( AccountMasksManager.shared.mask48pt))
-        } else {
-            mask = nil
-        }
+        applyMask(AccountMasksManager.shared.mask48pt)
 //        setCorner(radius: nil)
     }
 
@@ -186,11 +188,7 @@ open class AvatarView: UIImageView {
     open func set(avatar: Avatar) {
         if let image = avatar.image {
             self.image = image
-            if AccountMasksManager.shared.load() != "square" {
-                self.mask = UIImageView(image: imageLiteral( AccountMasksManager.shared.mask32pt))
-            } else {
-                self.mask = nil
-            }
+            applyMask(AccountMasksManager.shared.mask32pt)
         } else {
             initials = avatar.initials
         }

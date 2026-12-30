@@ -185,7 +185,7 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
         let video = VideoAttachment(
             primary: "video",
             url: URL(string: "https://cdn.example.com/video.mp4"),
-            size: CGSize(width: 100, height: 80),
+            size: CGSize(width: 1200, height: 1000),
             previewUrl: previewURL,
             duration: 4,
             downloaded: true
@@ -203,7 +203,7 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
                     primary: "video",
                     url: video.url,
                     previewURL: previewURL,
-                    size: .init(width: 100, height: 80)
+                    size: .init(width: 1200, height: 1000)
                 )],
                 locations: [],
                 contacts: []
@@ -501,6 +501,20 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
         XCTAssertFalse(grid.views[0].hasSensitiveOverlay)
         XCTAssertFalse(grid.views[1].hasSensitiveOverlay)
         XCTAssertEqual(serving.requests.count, 2)
+    }
+
+    func testOpeningPhotoDoesNotIncludeUnrevealedNeighbourInGallery() throws {
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = RecordingChatThumbnailServing()
+        let first = imageAttachment(primary: "first", path: "first.jpg", sensitive: false)
+        let second = imageAttachment(primary: "second", path: "second.jpg", sensitive: true)
+        grid.configure([first, second], representedBy: "message")
+        let tile = try XCTUnwrap(grid.views.first).frame
+        var gallery: [URL] = []
+        XCTAssertTrue(grid.handleTouch(at: CGPoint(x: tile.midX, y: tile.midY)) { urls, _, _, _ in
+            gallery = urls
+        })
+        XCTAssertEqual(gallery, [try XCTUnwrap(first.url)])
     }
 
     func testImageGridLoadsPreviewButTapReturnsFullSourceIdentity() throws {
@@ -995,7 +1009,7 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
             owner: "owner@example.com",
             jid: "chat@example.com",
             avatarURL: nil,
-            images: [.init(primary: "image", url: imageURL)],
+            images: [.init(primary: "image", url: imageURL, size: .init(width: 1800, height: 1200))],
             videos: [],
             locations: [],
             contacts: []

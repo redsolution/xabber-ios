@@ -17,6 +17,35 @@ final class PasscodeWipeCoordinatorTests: XCTestCase {
     }
 
 
+    func testExplicitHostWipeCannotErasePrimaryMarkerOrService() throws {
+        guard case .testHost = StorageIdentity.current else { throw XCTSkip("Requires a dedicated host") }
+        let base = CredentialsManager.CredentialsStore(
+            uniqueServiceName: "xabber.wipe.qa.\(UUID().uuidString)", uniqueAccessGroup: "qa"
+        )
+        let isolated = CredentialsManager.resolvedCredentialsStore(base: base, environment: [:], arguments: [])
+        let group = CredentialsManager.uniqueKeychainAccessGroup()
+        let primary = PasscodeKeychainStorage(service: base.uniqueServiceName, accessGroup: group)
+        let host = PasscodeKeychainStorage(service: isolated.uniqueServiceName, accessGroup: group)
+        let marker = PasscodeWipeMarkerStore(markerURL: directory.appendingPathComponent("primary"))
+        let hosted = PasscodeWipeMarkerStore(markerURL: directory.appendingPathComponent("hosted"))
+        let key = "last-account"
+        defer { try? primary.remove(key); try? host.remove(key) }
+        try marker.markPending(special: true)
+        try primary.write(Data([1]), for: key)
+        try host.write(Data([2]), for: key)
+
+        try PasscodeWipeTransaction(marker: hosted) {
+            try PasscodeWipeCoordinator.clearKeychainService(service: isolated.uniqueServiceName, accessGroup: group)
+        }.begin()
+
+        XCTAssertNil(try host.read(key))
+        XCTAssertFalse(try hosted.readPending())
+        XCTAssertTrue(try marker.isSpecial())
+        XCTAssertEqual(try primary.read(key), Data([1]))
+        try PasscodeWipeCoordinator.clearKeychainService(service: base.uniqueServiceName, accessGroup: group)
+        XCTAssertNil(try primary.read(key))
+    }
+
     func testRepeatedBeginDoesNotOverwritePendingSpecialReason() throws {
         let marker = PasscodeWipeMarkerStore(markerURL: directory.appendingPathComponent("marker"))
         try marker.markPending(special: true)

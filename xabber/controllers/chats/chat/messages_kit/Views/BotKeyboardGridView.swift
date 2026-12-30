@@ -90,7 +90,6 @@ final class BotKeyboardGridView: UIView {
     init(frame: CGRect = .zero, style: Style = .standard) {
         self.style = style
         super.init(frame: frame)
-        setupInlineSurfaceIfNeeded()
     }
 
     required init?(coder: NSCoder) {
@@ -99,7 +98,7 @@ final class BotKeyboardGridView: UIView {
     }
 
     private func setupInlineSurfaceIfNeeded() {
-        guard case .inlineGlass = style else { return }
+        guard case .inlineGlass = style, inlineSurface == nil else { return }
         let surface = UIVisualEffectView(frame: bounds)
         surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         surface.isUserInteractionEnabled = false
@@ -126,7 +125,8 @@ final class BotKeyboardGridView: UIView {
             $0.removeFromSuperview()
         }
         self.rows = rows.filter { !$0.isEmpty }
-        action = onTap
+        action = self.rows.isEmpty ? nil : onTap
+        if !self.rows.isEmpty { setupInlineSurfaceIfNeeded() }
         buttons = self.rows.flatMap { row in
             row.map { item in
                 let button = UIButton(type: .system)

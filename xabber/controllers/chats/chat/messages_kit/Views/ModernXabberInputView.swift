@@ -186,47 +186,15 @@ class ModernXabberInputView: UIView {
         static let animationDuration: TimeInterval = 0.08
     }
 
-    private static func makeGlassEffect(
-        role: XabberGlassStyle.SurfaceRole = .bar,
-        interactive: Bool = false,
-        prefersNativeGlass: Bool = true,
-        nativeGlassStyle: XabberGlassStyle.GlassEffectStyle? = nil
-    ) -> UIVisualEffect {
-        XabberGlassStyle.makeEffect(
-            role: role,
-            interactive: interactive,
-            prefersNativeGlass: prefersNativeGlass,
-            nativeGlassStyle: nativeGlassStyle
-        )
-    }
-
-    private static func makeGlassEffectView(
-        role: XabberGlassStyle.SurfaceRole = .bar,
-        interactive: Bool = false,
-        prefersNativeGlass: Bool = true,
-        nativeGlassStyle: XabberGlassStyle.GlassEffectStyle? = nil
-    ) -> UIVisualEffectView {
-        let view = UIVisualEffectView(
-            effect: makeGlassEffect(
-                role: role,
-                interactive: interactive,
-                prefersNativeGlass: prefersNativeGlass,
-                nativeGlassStyle: nativeGlassStyle
-            )
-        )
-        view.isUserInteractionEnabled = interactive
-        view.contentView.isUserInteractionEnabled = interactive
-        view.clipsToBounds = true
-        return view
-    }
-
-    private static func applyToolbarGlassLayer(to view: UIVisualEffectView) {
+    private static func makeComposerGlassView() -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: nil)
         XabberGlassStyle.applySurface(
             to: view,
             role: .clearInputSurface,
             cornerStyle: .fixed(LiquidGlassMetrics.composerCornerRadius),
             interactive: true
         )
+        return view
     }
 
     private static func removeChrome(from button: UIButton) {
@@ -1348,26 +1316,53 @@ class ModernXabberInputView: UIView {
         final class SuggestionCell: UITableViewCell {
 
             static let reuseIdentifier = "MentionSuggestionCell"
+            private static let avatarSize = ChatMessageBubbleGeometry.avatarSize
 
-            private let avatarView: AvatarView = {
-                let view = AvatarView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+            var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
+            private var avatarSubscription: ChatAvatarSubscription?
+            private var representedMember: String?
+            private var deliveryToken: UUID?
+
+            let avatarView: AvatarView = {
+                let view = AvatarView(frame: CGRect(origin: .zero, size: SuggestionCell.avatarSize))
                 view.backgroundColor = .systemGray5
                 return view
             }()
 
-            private let nicknameLabel: UILabel = {
+            let nicknameLabel: UILabel = {
                 let label = UILabel()
-                label.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+                label.font = UIFont.preferredFont(forTextStyle: .headline)
+                label.adjustsFontForContentSizeCategory = true
                 label.textColor = .label
                 return label
             }()
 
-            private let secondaryLabel: UILabel = {
+            let secondaryLabel: UILabel = {
                 let label = UILabel()
-                label.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+                label.font = UIFont.preferredFont(forTextStyle: .caption1)
+                label.adjustsFontForContentSizeCategory = true
+                label.lineBreakMode = .byTruncatingMiddle
                 label.textColor = .secondaryLabel
                 return label
             }()
+
+            let badgeLabel: UILabel = {
+                let label = UILabel()
+                label.font = UIFont.preferredFont(forTextStyle: .caption1)
+                label.adjustsFontForContentSizeCategory = true
+                label.textAlignment = .center
+                label.layer.cornerRadius = 6
+                label.clipsToBounds = true
+                label.isHidden = true
+                label.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+                return label
+            }()
+
+            static func rowHeight(for traits: UITraitCollection) -> CGFloat {
+                let name = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+                let detail = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+                return max(avatarSize.height + 8, ceil(name.lineHeight + detail.lineHeight + 18))
+            }
 
             private let labelsStack: UIStackView = {
                 let stack = UIStackView()
@@ -1379,10 +1374,16 @@ class ModernXabberInputView: UIView {
 
             override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
                 super.init(style: style, reuseIdentifier: reuseIdentifier)
-                selectionStyle = .default
+                selectionStyle = .none
+                tintColor = .label
                 backgroundColor = .clear
                 contentView.backgroundColor = .clear
-                labelsStack.addArrangedSubview(nicknameLabel)
+                isAccessibilityElement = true
+                accessibilityTraits.insert(.button)
+                let heading = UIStackView(arrangedSubviews: [nicknameLabel, badgeLabel])
+                heading.spacing = 6
+                heading.alignment = .center
+                labelsStack.addArrangedSubview(heading)
                 labelsStack.addArrangedSubview(secondaryLabel)
                 avatarView.translatesAutoresizingMaskIntoConstraints = false
                 labelsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1391,8 +1392,9 @@ class ModernXabberInputView: UIView {
                 NSLayoutConstraint.activate([
                     avatarView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
                     avatarView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-                    avatarView.widthAnchor.constraint(equalToConstant: 32),
-                    avatarView.heightAnchor.constraint(equalToConstant: 32),
+                    avatarView.widthAnchor.constraint(equalToConstant: Self.avatarSize.width),
+                    avatarView.heightAnchor.constraint(equalToConstant: Self.avatarSize.height),
+                    badgeLabel.widthAnchor.constraint(lessThanOrEqualTo: heading.widthAnchor, multiplier: 0.4),
                     labelsStack.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 12),
                     labelsStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
                     labelsStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
@@ -1404,10 +1406,81 @@ class ModernXabberInputView: UIView {
                 fatalError("init(coder:) has not been implemented")
             }
 
+            override func setSelected(_ selected: Bool, animated: Bool) {
+                super.setSelected(selected, animated: animated)
+                accessoryType = selected ? .checkmark : .none
+            }
+
             func configure(with item: ComposerMentionCandidate) {
-                nicknameLabel.text = item.nickname
-                secondaryLabel.text = item.secondaryText
+                cancelAvatar()
+                nicknameLabel.text = item.displayName
+                let detail = item.jid.map(GroupStorageKey.bareJID) ?? item.secondaryText
+                secondaryLabel.text = detail
+                let badge = item.badge?.isEmpty == false ? item.badge : nil
+                badgeLabel.text = badge.map { "  " + $0 + "  " }
+                badgeLabel.isHidden = badge == nil
+                badgeLabel.textColor = .label
+                badgeLabel.backgroundColor = .systemGray5
+                accessibilityLabel = [item.displayName, badge, detail]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+                avatarView.initials = nil
+                let colors = item.memberColorKey.map { GroupMentionAppearance.colors(key: $0) }
+                avatarView.backgroundColor = colors?.fill ?? .systemGray5
+                avatarView.placeholderTextColor = colors?.text ?? .label
+                if item.isMentionAll {
+                    avatarView.contentMode = .center
+                    avatarView.image = imageLiteral("person.2.fill", dimension: 17)?.withAlignmentRectInsets(.zero)
+                    return
+                }
+                avatarView.contentMode = .scaleAspectFill
                 avatarView.initials = item.avatarInitials
+                guard let group = item.groupPrimary, let owner = item.avatarOwner,
+                      let url = item.avatarURL, let scheme = url.scheme?.lowercased(),
+                      ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+                      url.user == nil, url.password == nil else { return }
+                let identity = group + "|" + item.memberId
+                let token = UUID()
+                representedMember = identity
+                deliveryToken = token
+                let request = ChatAvatarRequest(
+                    entityIdentity: identity, remoteURL: url, displayName: item.displayName,
+                    colorKey: item.memberColorKey ?? item.memberId,
+                    displaySize: ChatCollectionPrefetchSize(width: Self.avatarSize.width, height: Self.avatarSize.height),
+                    scale: Double(window?.screen.scale ?? UIScreen.main.scale),
+                    traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle), owner: owner
+                )
+                let consumer = ChatAvatarConsumer(
+                    identity: ChatCollectionPrefetchIdentity(
+                        kind: .avatar, messagePrimary: group, referencePrimary: item.memberId
+                    ),
+                    role: .visible(token)
+                )
+                let subscription = avatarPipeline.acquire(request, consumer: consumer) { [weak self] result in
+                    guard let self, self.deliveryToken == token, self.representedMember == identity else { return }
+                    self.avatarSubscription = nil
+                    self.deliveryToken = nil
+                    if case .success(let delivery) = result { self.avatarView.image = delivery.image }
+                }
+                if deliveryToken == token { avatarSubscription = subscription } else { subscription.cancel() }
+            }
+
+            func cancelAvatar() {
+                deliveryToken = nil
+                representedMember = nil
+                avatarSubscription?.cancel()
+                avatarSubscription = nil
+            }
+
+            override func prepareForReuse() {
+                super.prepareForReuse()
+                cancelAvatar()
+                avatarView.initials = nil
+                avatarView.image = nil
+                nicknameLabel.text = nil
+                secondaryLabel.text = nil
+                badgeLabel.text = nil
+                badgeLabel.isHidden = true
+                accessibilityLabel = nil
             }
         }
 
@@ -1417,14 +1490,7 @@ class ModernXabberInputView: UIView {
             case results
         }
 
-        private let blurView: UIVisualEffectView = {
-            let effect = UIBlurEffect(style: .systemMaterial)
-            let view = UIVisualEffectView(effect: effect)
-            view.clipsToBounds = true
-            view.layer.cornerRadius = 18
-            view.layer.cornerCurve = .continuous
-            return view
-        }()
+        private let blurView = ModernXabberInputView.makeComposerGlassView()
 
         private let tableView: UITableView = {
             let tableView = UITableView(frame: .zero, style: .plain)
@@ -1453,7 +1519,8 @@ class ModernXabberInputView: UIView {
 
         private var state: State = .empty
         private(set) var items: [ComposerMentionCandidate] = []
-        private(set) var highlightedIndex: Int = 0
+        private(set) var highlightedIndex: Int?
+        private var showsKeyboardSelection = false
         var onSelect: ((ComposerMentionCandidate) -> Void)?
 
         override init(frame: CGRect) {
@@ -1470,13 +1537,9 @@ class ModernXabberInputView: UIView {
             isHidden = true
             clipsToBounds = false
             backgroundColor = .clear
-            layer.shadowColor = UIColor.black.withAlphaComponent(0.22).cgColor
-            layer.shadowOpacity = 1
-            layer.shadowRadius = 18
-            layer.shadowOffset = CGSize(width: 0, height: 8)
-
             addSubview(blurView)
-            blurView.contentView.addSubview(tableView)
+            // Inside the glass effect UIKit tints the avatar masks as solid symbols.
+            addSubview(tableView)
             blurView.contentView.addSubview(emptyLabel)
             blurView.contentView.addSubview(activityIndicator)
 
@@ -1490,10 +1553,10 @@ class ModernXabberInputView: UIView {
                 blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
                 blurView.topAnchor.constraint(equalTo: topAnchor),
                 blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
-                tableView.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor),
-                tableView.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor),
-                tableView.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 6),
-                tableView.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -6),
+                tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                tableView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+                tableView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
                 emptyLabel.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
                 emptyLabel.centerYAnchor.constraint(equalTo: blurView.contentView.centerYAnchor),
                 activityIndicator.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
@@ -1502,16 +1565,25 @@ class ModernXabberInputView: UIView {
 
             tableView.dataSource = self
             tableView.delegate = self
-            tableView.rowHeight = 52
+            tableView.rowHeight = SuggestionCell.rowHeight(for: traitCollection)
             tableView.register(SuggestionCell.self, forCellReuseIdentifier: SuggestionCell.reuseIdentifier)
         }
 
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 18).cgPath
+        override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+            super.traitCollectionDidChange(previousTraitCollection)
+            guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+            else { return }
+            tableView.rowHeight = SuggestionCell.rowHeight(for: traitCollection)
+            tableView.reloadData()
         }
 
-        func update(items: [ComposerMentionCandidate], isLoading: Bool) {
+        func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+            (cell as? SuggestionCell)?.cancelAvatar()
+        }
+
+        func update(items: [ComposerMentionCandidate], isLoading: Bool, preservingSelection: Bool) {
+            let wasLoading = state == .loading
+            let previous = highlightedIndex.map { self.items[$0] }
             self.items = items
             if isLoading {
                 state = .loading
@@ -1520,8 +1592,31 @@ class ModernXabberInputView: UIView {
             } else {
                 state = .results
             }
-            highlightedIndex = min(highlightedIndex, max(items.count - 1, 0))
+            // A disappearing member must never silently turn Enter into @all
+            // (or a revoked @all into a mention of the first participant).
+            if preservingSelection && !wasLoading {
+                highlightedIndex = previous.flatMap { old in
+                    items.firstIndex {
+                        $0.groupPrimary == old.groupPrimary && $0.memberId == old.memberId &&
+                            $0.isMentionAll == old.isMentionAll
+                    }
+                }
+            } else {
+                highlightedIndex = items.indices.first
+                showsKeyboardSelection = false
+            }
             applyState()
+        }
+
+        func dismiss() {
+            for case let cell as SuggestionCell in tableView.visibleCells { cell.cancelAvatar() }
+            items = []
+            highlightedIndex = nil
+            showsKeyboardSelection = false
+            activityIndicator.stopAnimating()
+            isHidden = true
+            tableView.reloadData()
+            removeFromSuperview()
         }
 
         func preferredHeight(maxHeight: CGFloat) -> CGFloat {
@@ -1536,13 +1631,15 @@ class ModernXabberInputView: UIView {
 
         func moveSelection(offset: Int) {
             guard !items.isEmpty else { return }
-            highlightedIndex = max(0, min(items.count - 1, highlightedIndex + offset))
+            showsKeyboardSelection = true
+            highlightedIndex = highlightedIndex.map { ($0 + offset % items.count + items.count) % items.count }
+                ?? (offset < 0 ? items.count - 1 : 0)
             refreshSelection(animated: true)
         }
 
         @discardableResult
         func selectHighlightedItem() -> ComposerMentionCandidate? {
-            guard !items.isEmpty, highlightedIndex < items.count else { return nil }
+            guard let highlightedIndex, items.indices.contains(highlightedIndex) else { return nil }
             let item = items[highlightedIndex]
             onSelect?(item)
             return item
@@ -1571,9 +1668,12 @@ class ModernXabberInputView: UIView {
         }
 
         private func refreshSelection(animated: Bool) {
-            guard !items.isEmpty else { return }
-            let indexPath = IndexPath(row: highlightedIndex, section: 0)
-            tableView.selectRow(at: indexPath, animated: animated, scrollPosition: .none)
+            let indexPath = highlightedIndex.map { IndexPath(row: $0, section: 0) }
+            // Return can accept the first result before any keyboard navigation.
+            tableView.selectRow(at: showsKeyboardSelection ? indexPath : nil, animated: animated, scrollPosition: .none)
+            if let indexPath, tableView.window != nil {
+                tableView.scrollToRow(at: indexPath, at: .none, animated: false)
+            }
         }
 
         func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -1589,6 +1689,7 @@ class ModernXabberInputView: UIView {
         }
 
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            guard items.indices.contains(indexPath.row) else { return }
             highlightedIndex = indexPath.row
             onSelect?(items[indexPath.row])
         }
@@ -2281,6 +2382,7 @@ class ModernXabberInputView: UIView {
         case checkOwnDevices
         case checkContactDevices
         case pendingOptOut
+        case localProfileUnavailable
         case skeleton
         case selection
         case search
@@ -2443,18 +2545,13 @@ class ModernXabberInputView: UIView {
 
     var composerPillWidth: CGFloat { mainInputGlassView.bounds.width }
 
-    private let mainInputGlassView: UIVisualEffectView = {
-        let view = ModernXabberInputView.makeGlassEffectView(
-            role: .clearInputSurface,
-            interactive: true
-        )
-        ModernXabberInputView.applyToolbarGlassLayer(to: view)
-        return view
-    }()
+    private let mainInputGlassView = ModernXabberInputView.makeComposerGlassView()
 
     let textField: InputTextView = {
         let field = InputTextView(frame: .zero)
         field.accessibilityIdentifier = "chat.composer.text_field"
+        // Preserve the per-member attributed colors instead of UIKit's link tint.
+        field.linkTextAttributes = [:]
         field.isFirstFocusDiagnosticsEnabled = true
         
         field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -2895,11 +2992,8 @@ class ModernXabberInputView: UIView {
         return view
     }()
 
-    internal let mentionPanel: MentionSuggestionsPanel = {
-        let view = MentionSuggestionsPanel(frame: CGRect(x: 0, y: 0, width: 220, height: 84))
-        view.isHidden = true
-        return view
-    }()
+    private let mentionSuggestions = ComposerMentionSuggestions()
+    internal var mentionPanel: MentionSuggestionsPanel { mentionSuggestions.panel }
     
     let contextPreviewPanel: ComposerContextPreviewView = {
         let view = ComposerContextPreviewView(frame: .zero)
@@ -2918,10 +3012,14 @@ class ModernXabberInputView: UIView {
     }
 
     var mentionConversationType: ClientSynchronizationManager.ConversationType = .regular
-    var mentionCandidatesProvider: ((String) -> [ComposerMentionCandidate])? = nil
-    var mentionAllCandidateProvider: ((String) -> ComposerMentionCandidate?)? = nil
-    var mentionMembersCountProvider: (() -> Int)? = nil
-    var mentionUsersReloadHandler: (() -> Void)? = nil
+    var mentionSnapshotProvider: (() -> ComposerMentionSnapshot?)? {
+        get { mentionSuggestions.snapshotProvider }
+        set { mentionSuggestions.snapshotProvider = newValue }
+    }
+    var mentionUsersReloadHandler: (() -> Void)? {
+        get { mentionSuggestions.onMissingMembers }
+        set { mentionSuggestions.onMissingMembers = newValue }
+    }
     /// The owner supplies the current account-scoped, localized catalogue.
     var botCommandSuggestionsProvider: (() -> [ComposerBotCommandSuggestion])? {
         didSet { refreshBotCommandSuggestions() }
@@ -3027,8 +3125,6 @@ class ModernXabberInputView: UIView {
     }()
     var groupMentionSenderRole: GroupMemberRole? = nil
     var groupMentionAllCapabilityGranted: Bool = false
-    private var currentMentionQuery: ComposerMentionQueryState? = nil
-    private var isMentionUsersReloadInFlight: Bool = false
     private var isApplyingComposerMutation: Bool = false
     
     public var barHeight: CGFloat = ModernXabberInputView.defaultBarHeight
@@ -3047,7 +3143,7 @@ class ModernXabberInputView: UIView {
         case .record, .recordAndPlay:
             actionView = self.recordButton
         case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices,
-             .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
+             .checkContactDevices, .pendingOptOut, .localProfileUnavailable, .skeleton, .selection, .search:
             return nil
         }
         guard actionView.superview != nil,
@@ -3082,7 +3178,7 @@ class ModernXabberInputView: UIView {
         super.didMoveToSuperview()
         guard self.superview != nil else {
             self.botCommandDismissGesture.view?.removeGestureRecognizer(self.botCommandDismissGesture)
-            self.mentionPanel.removeFromSuperview()
+            self.hideMentionSuggestions()
             self.botCommandPanel.removeFromSuperview()
             self.botReplyPanel.removeFromSuperview()
             #if DEBUG
@@ -3239,7 +3335,7 @@ class ModernXabberInputView: UIView {
     }
 
     private func updateStickerSuggestions() {
-        guard let owner = stickerOwner, let superview, state == .normal,
+        guard mentionPanel.isHidden, let owner = stickerOwner, let superview, state == .normal,
               !isSelectionPanelShowed, !textField.isHidden, textField.isFirstResponder,
               textField.markedTextRange == nil else {
             hideStickerSuggestions()
@@ -3291,7 +3387,7 @@ class ModernXabberInputView: UIView {
         case .record, .recordAndPlay:
             shouldLayoutRecord = true
         case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices,
-             .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
+             .checkContactDevices, .pendingOptOut, .localProfileUnavailable, .skeleton, .selection, .search:
             shouldLayoutRecord = false
         }
         let shouldShowBotMiniApp = self.botMiniAppAvailable && self.botMiniAppAction != nil
@@ -3585,7 +3681,7 @@ class ModernXabberInputView: UIView {
         self.stateButton.fillSuperview()
         self.stateButton.isHidden = true
         self.textField.delegate = self
-        self.textField.keyHandler = self
+        self.textField.keyHandler = mentionSuggestions
         self.textField.typingAttributes = self.baseComposerAttributes()
         self.addObservers()
         self.attachButton.addTarget(self, action: #selector(self.onAttachButtonTouchDown), for: .touchDown)
@@ -3635,9 +3731,10 @@ class ModernXabberInputView: UIView {
         self.recordAndPlayPanel.onPlay = { [weak self] in
             self?.playVoiceRecordingPreview()
         }
-        self.mentionPanel.onSelect = { [weak self] item in
-            self?.insertMentionCandidate(item)
+        self.mentionSuggestions.onSelect = { [weak self] item, range in
+            self?.insertMentionCandidate(item, replacing: range)
         }
+        self.mentionSuggestions.onNeedsLayout = { [weak self] in self?.layoutMentionPanel() }
         self.contextPreviewPanel.update(title: "title", normal: "message")
         self.contextPreviewPanel.configureForForward()
         let gesture = UILongPressGestureRecognizer(target: self, action: #selector(voiceRecordingLongPressGesture(_:)))
@@ -3704,8 +3801,13 @@ class ModernXabberInputView: UIView {
             self.stateButton.accessibilityIdentifier = nil
             self.stateButton.isEnabled = true
         }
+        if self.state == .localProfileUnavailable && state != .localProfileUnavailable {
+            self.stateButton.titleLabel?.numberOfLines = 1
+            self.stateButton.setTitleColor(nil, for: .disabled)
+            self.stateButton.accessibilityTraits = .button
+        }
         switch state {
-            case .pendingOptOut:
+            case .pendingOptOut, .localProfileUnavailable:
                 self.state = state
                 self.attachButton.isHidden = true
                 self.textField.isHidden = true
@@ -3717,9 +3819,21 @@ class ModernXabberInputView: UIView {
                 self.recordPanel.isHidden = true
                 self.recordAndPlayPanel.isHidden = true
                 self.searchPanel.isHidden = true
-                self.stateButton.accessibilityIdentifier = "omemo.optout.review"
-                self.stateButton.setTitle(L10n.text("omemo_opt_out_review", fallback: "Review encryption request"), for: .normal)
-                self.stateButton.setTitleColor(.systemBlue, for: .normal)
+                if state == .localProfileUnavailable {
+                    self.stateButton.isEnabled = false
+                    self.stateButton.accessibilityTraits = .staticText
+                    self.stateButton.accessibilityIdentifier = "omemo.localProfile.unavailable"
+                    self.stateButton.titleLabel?.numberOfLines = 2
+                    self.stateButton.setTitle(L10n.text(
+                        "xabber_axolotl_storage__localized_error_description__local_omemo_identity_key_pair_is_unavailable",
+                        fallback: "Local OMEMO identity key pair is unavailable"
+                    ), for: .normal)
+                    self.stateButton.setTitleColor(.label, for: .disabled)
+                } else {
+                    self.stateButton.accessibilityIdentifier = "omemo.optout.review"
+                    self.stateButton.setTitle(L10n.text("omemo_opt_out_review", fallback: "Review encryption request"), for: .normal)
+                    self.stateButton.setTitleColor(.systemBlue, for: .normal)
+                }
             case .normal:
                 self.state = state
                 self.attachButton.isHidden =    false
@@ -4278,6 +4392,7 @@ class ModernXabberInputView: UIView {
         super.layoutSubviews()
         self.synchronizeSearchPanelInteractivity()
         self.layoutLiquidGlassAppearance()
+        self.layoutMentionPanel()
         self.layoutStickerSuggestions()
         self.layoutBotCommands()
         self.layoutBotReplyPanel()
@@ -4545,6 +4660,7 @@ class ModernXabberInputView: UIView {
             ChatUIResponsivenessGate.shared.activate(reason: .typing)
         }
         let rawText = textField.text ?? ""
+        if rawText.isEmpty { decorationDraft = ComposerDecorationDraft(body: "", references: []) }
         if rawText.isEmpty && botStartDismissedForCommand {
             botStartDismissedForCommand = false
             updateBotStartControl()
@@ -4601,18 +4717,26 @@ class ModernXabberInputView: UIView {
 
     func mentionComposerAttributes(for entity: ComposerMentionEntity) -> [NSAttributedString.Key: Any] {
         var attributes = self.baseComposerAttributes()
-        attributes[.font] = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        attributes[.foregroundColor] = self.accountPalette.tint700
-        attributes[.backgroundColor] = self.accountPalette.tint100.withAlphaComponent(0.75)
+        let colors = GroupMentionAppearance.colors(for: entity, chat: delegate as? ChatViewController,
+                                                   snapshot: delegate == nil ? mentionSnapshotProvider?() : nil)
+        attributes[.font] = UIFont.systemFont(ofSize: textField.font?.pointSize ?? 14, weight: .semibold)
+        attributes[.foregroundColor] = colors.text
+        attributes[.backgroundColor] = colors.fill
         attributes[.composerMention] = entity
         attributes[.link] = entity.uri
         return attributes
     }
 
+    private var decorationDraft = ComposerDecorationDraft(body: "", references: [])
+
+    func draftSnapshot() -> ComposerDecorationDraft.Snapshot {
+        .init(original: decorationDraft, text: NSAttributedString(attributedString: textField.attributedText ?? NSAttributedString()))
+    }
+
     func currentPayload() -> ComposerMessagePayload {
-        let serialized = ComposerMentionSerializer.payload(
+        let serialized = decorationDraft.outgoing(ComposerMentionSerializer.payload(
             from: self.textField.attributedText ?? NSAttributedString(string: "", attributes: self.baseComposerAttributes())
-        )
+        ))
         return ComposerMessagePayload(
             body: serialized.body,
             references: serialized.references,
@@ -4623,20 +4747,30 @@ class ModernXabberInputView: UIView {
     }
 
     func setComposerText(_ text: String?) {
+        decorationDraft = ComposerDecorationDraft(body: "", references: [])
         let value = text ?? ""
         let attributed = NSAttributedString(string: value, attributes: self.baseComposerAttributes())
         self.applyComposerAttributedText(attributed, selectedRange: NSRange(location: attributed.length, length: 0))
     }
 
-    func setComposerBody(_ body: String, references: [MessageReferenceStorageItem]) {
+    func setComposerBody(_ body: String, references: [MessageReferenceStorageItem], mentionAllGroup: String? = nil) {
+        decorationDraft = ComposerDecorationDraft(body: body, references: references)
         let attributed = ComposerMentionSerializer.attributedText(
             body: body,
+            displayRanges: true,
             references: references,
             baseAttributes: self.baseComposerAttributes(),
             mentionAttributesProvider: { [weak self] entity in
                 self?.mentionComposerAttributes(for: entity) ?? [.composerMention: entity]
             }
         )
+        if let mentionAllGroup, let range = ComposerMentionAllPolicy.explicitRange(in: attributed) {
+            let text = NSMutableAttributedString(attributedString: attributed)
+            let entity = ComposerMentionCandidate.mentionAll(groupJID: mentionAllGroup).mentionEntity
+            text.addAttributes(mentionComposerAttributes(for: entity), range: range)
+            applyComposerAttributedText(text, selectedRange: NSRange(location: text.length, length: 0))
+            return
+        }
         self.applyComposerAttributedText(attributed, selectedRange: NSRange(location: attributed.length, length: 0))
     }
 
@@ -4646,8 +4780,7 @@ class ModernXabberInputView: UIView {
     }
 
     func refreshMentionSuggestions() {
-        guard self.currentMentionQuery != nil else { return }
-        self.isMentionUsersReloadInFlight = false
+        guard !mentionPanel.isHidden || textField.isFirstResponder else { return }
         self.updateMentionSuggestions()
     }
 
@@ -4742,23 +4875,20 @@ class ModernXabberInputView: UIView {
         guard !self.mentionPanel.isHidden else { return }
         self.attachMentionPanelIfNeeded()
         guard let superview = self.superview else { return }
-        let maxHeight = min(260, UIScreen.main.bounds.height * 0.34)
+        // The glass fills this container, but UIKit may lay out its contents one pass later.
+        let field = mainInputShadowView.convert(mainInputShadowView.bounds, to: superview)
+        let maxHeight = min(260, (window?.bounds.height ?? UIScreen.main.bounds.height) * 0.34)
         let height = self.mentionPanel.preferredHeight(maxHeight: maxHeight)
-        let width = max(220, self.bounds.width - 84)
-        let localFrame = CGRect(
-            x: 40,
-            y: -(height + 8),
-            width: width,
+        self.mentionPanel.frame = CGRect(
+            x: field.minX,
+            y: field.minY - height - LiquidGlassMetrics.buttonSpacing,
+            width: field.width,
             height: height
         )
-        self.mentionPanel.frame = self.convert(localFrame, to: superview)
     }
 
-    private func hideMentionSuggestions() {
-        self.currentMentionQuery = nil
-        self.isMentionUsersReloadInFlight = false
-        self.mentionPanel.isHidden = true
-        self.mentionPanel.removeFromSuperview()
+    func hideMentionSuggestions() {
+        mentionSuggestions.hide()
     }
 
     private var botOverlayHost: UIView? {
@@ -5019,68 +5149,64 @@ class ModernXabberInputView: UIView {
     }
 
     private func updateMentionSuggestions() {
-        guard self.state == .normal,
-              self.mentionConversationType == .group,
-              self.textField.markedTextRange == nil,
-              let attributedText = self.textField.attributedText else {
-            self.hideMentionSuggestions()
-            return
-        }
-
-        guard let query = ComposerMentionQueryDetector.activeQuery(
-            in: attributedText,
-            selectedRange: self.textField.selectedRange
-        ) else {
-            self.hideMentionSuggestions()
-            return
-        }
-
-        self.currentMentionQuery = query
-        let memberCandidates = self.mentionCandidatesProvider?(query.query) ?? []
-        var candidates = memberCandidates
-        if ComposerMentionAllPolicy.canPresent(senderRole: self.groupMentionSenderRole),
-           let mentionAll = self.mentionAllCandidateProvider?(query.query),
-           mentionAll.isMentionAll {
-            candidates.insert(mentionAll, at: 0)
-        }
-        let membersCount = self.mentionMembersCountProvider?() ?? memberCandidates.count
-        let shouldReload = membersCount == 0 && !self.isMentionUsersReloadInFlight
-        if shouldReload {
-            self.isMentionUsersReloadInFlight = true
-            self.mentionUsersReloadHandler?()
-        }
-
-        self.mentionPanel.update(items: candidates, isLoading: shouldReload)
-        self.layoutMentionPanel()
+        // A restored draft or a late selection callback must not show the
+        // chat overlay while a different field (for example a caption) owns focus.
+        let acceptsSuggestions = canInsertAuthorMention && (superview == nil || textField.isFirstResponder)
+        mentionSuggestions.update(in: textField, enabled: acceptsSuggestions)
     }
 
-    private func resolvedMentionQuery(in attributedText: NSAttributedString) -> ComposerMentionQueryState? {
-        if let currentMentionQuery {
-            return currentMentionQuery
-        }
-
-        return ComposerMentionQueryDetector.activeQuery(
-            in: attributedText,
-            selectedRange: self.textField.selectedRange
-        )
+    var canInsertAuthorMention: Bool {
+        state == .normal && mentionConversationType == .group && !isSelectionPanelShowed &&
+            !isHidden && isUserInteractionEnabled &&
+            !textField.isHidden && textField.isEditable && textField.isUserInteractionEnabled &&
+            textField.markedTextRange == nil
     }
 
-    private func insertMentionCandidate(_ candidate: ComposerMentionCandidate) {
-        guard let attributedText = self.textField.attributedText,
-              let mentionQuery = self.resolvedMentionQuery(in: attributedText) else {
-            return
-        }
+    @discardableResult
+    func insertAuthorMention(_ candidate: ComposerMentionCandidate) -> Bool {
+        guard !candidate.isMentionAll, !candidate.memberId.isEmpty else { return false }
+        return insertMentionCandidate(candidate, replacing: textField.selectedRange, atSelection: true)
+    }
+
+    @discardableResult
+    private func insertMentionCandidate(
+        _ candidate: ComposerMentionCandidate,
+        replacing range: NSRange,
+        atSelection: Bool = false
+    ) -> Bool {
+        guard canInsertAuthorMention, let attributedText = textField.attributedText,
+              Range(range, in: attributedText.string) != nil else { return false }
         let entity = candidate.mentionEntity
         let result = ComposerMentionEditor.insertMention(
             in: attributedText,
-            replacementRange: mentionQuery.replacementRange,
+            replacementRange: range,
             entity: entity,
             baseAttributes: self.baseComposerAttributes(),
-            mentionAttributes: self.mentionComposerAttributes(for: entity)
+            mentionAttributes: self.mentionComposerAttributes(for: entity),
+            atSelection: atSelection
         )
-        self.applyComposerAttributedText(result.attributedText, selectedRange: result.selectedRange)
-        self.hideMentionSuggestions()
-        self.textField.becomeFirstResponder()
+        textField.becomeFirstResponder()
+        applyMentionMutation(result)
+        hideMentionSuggestions()
+        return true
+    }
+
+    private func applyMentionMutation(_ mutation: ComposerTextMutation, restoring draft: ComposerDecorationDraft? = nil) {
+        let previousDraft = decorationDraft
+        let previous = ComposerTextMutation(
+            attributedText: NSAttributedString(attributedString: textField.textStorage),
+            selectedRange: textField.selectedRange
+        )
+        textField.undoManager?.registerUndo(withTarget: self) { input in
+            input.applyMentionMutation(previous, restoring: previousDraft)
+        }
+        if let draft { decorationDraft = draft }
+        isApplyingComposerMutation = true
+        textField.textStorage.setAttributedString(mutation.attributedText)
+        textField.selectedRange = mutation.selectedRange
+        textField.typingAttributes = baseComposerAttributes()
+        isApplyingComposerMutation = false
+        textViewDidChange(force: true)
     }
     
     enum ComposerActionMode: Equatable {
@@ -5649,7 +5775,8 @@ class ModernXabberInputView: UIView {
             return self.currentComposerActionMode == .record
         case .record, .recordAndPlay:
             return true
-        case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices, .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
+        case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices, .checkContactDevices,
+             .pendingOptOut, .localProfileUnavailable, .skeleton, .selection, .search:
             return false
         }
     }
@@ -5947,7 +6074,7 @@ class ModernXabberInputView: UIView {
     
 }
 
-extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
+extension ModernXabberInputView: UITextViewDelegate {
     func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
         ChatComposerFirstFocusDiagnostics.shared.record(
             stage: .shouldBeginEditing
@@ -5962,6 +6089,7 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
         if let textView = textView as? InputTextView {
             self.delegate?.composerTextViewDidBeginEditing(textView)
         }
+        self.updateMentionSuggestions()
         self.updateStickerSuggestions()
         self.refreshBotCommandSuggestions()
     }
@@ -5992,7 +6120,9 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        if text == "\n", !self.mentionPanel.isHidden {
+        guard textView.markedTextRange == nil else { return true }
+        if text == "\n", textView === textField, !textField.isModifiedReturn,
+           mentionSuggestions.canHandle("\r", in: textField) {
             if self.mentionPanel.selectHighlightedItem() != nil {
                 return false
             }
@@ -6008,29 +6138,13 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
             replacementText: text,
             baseAttributes: self.baseComposerAttributes()
         ) {
-            self.applyComposerAttributedText(mutation.attributedText, selectedRange: mutation.selectedRange)
+            applyMentionMutation(mutation)
             return false
         }
 
         return true
     }
 
-    func inputTextView(_ textView: InputTextView, shouldHandle key: UIKey) -> Bool {
-        guard !self.mentionPanel.isHidden else { return false }
-        switch key.keyCode {
-        case .keyboardUpArrow:
-            self.mentionPanel.moveSelection(offset: -1)
-            return true
-        case .keyboardDownArrow:
-            self.mentionPanel.moveSelection(offset: 1)
-            return true
-        case .keyboardEscape:
-            self.hideMentionSuggestions()
-            return true
-        default:
-            return false
-        }
-    }
 }
 
 extension ModernXabberInputView: UIGestureRecognizerDelegate {
@@ -6112,6 +6226,8 @@ final class ComposerMentionEntity: NSObject, NSSecureCoding {
     let node: String?
     let jid: String?
     let isMentionAll: Bool
+    /// Presentation metadata only. Resolve it again from the current group after restoring a draft.
+    var memberColorKey: String?
 
     init(
         memberId: String,
@@ -6155,6 +6271,95 @@ final class ComposerMentionEntity: NSObject, NSSecureCoding {
     }
 }
 
+/// A session belongs to exactly one editor. It never writes to the editor:
+/// the owner applies the verified selection using its own styling and undo stack.
+@MainActor
+final class ComposerMentionSuggestions: InputTextViewKeyHandler {
+    let panel = ModernXabberInputView.MentionSuggestionsPanel(frame: CGRect(x: 0, y: 0, width: 220, height: 84))
+    var snapshotProvider: (() -> ComposerMentionSnapshot?)?
+    var onSelect: ((ComposerMentionCandidate, NSRange) -> Void)?
+    var onNeedsLayout: (() -> Void)?
+    var onMissingMembers: (() -> Void)?
+    private weak var editor: UITextView?
+    private var currentQuery: ComposerMentionQueryState?
+    private var dismissedText: String?
+
+    func canHandle(_ input: String, in field: InputTextView) -> Bool {
+        guard editor === field, field.isFirstResponder, !panel.isHidden, !field.isHidden,
+              let query = activeQuery(in: field), currentQuery == query else { return false }
+        if input == UIKeyCommand.inputEscape { return true }
+        if input == "\r" { return panel.highlightedIndex != nil }
+        return !panel.items.isEmpty
+    }
+
+    func handle(_ input: String, shift: Bool, in field: InputTextView) {
+        switch input {
+        case UIKeyCommand.inputEscape:
+            dismissedText = field.text
+            hide()
+        case "\r": panel.selectHighlightedItem()
+        case "\t": panel.moveSelection(offset: shift ? -1 : 1)
+        case UIKeyCommand.inputUpArrow: panel.moveSelection(offset: -1)
+        case UIKeyCommand.inputDownArrow: panel.moveSelection(offset: 1)
+        default: break
+        }
+    }
+
+    init() {
+        panel.isHidden = true
+        panel.onSelect = { [weak self] candidate in self?.select(candidate) }
+    }
+
+    func update(in textView: UITextView, enabled: Bool = true) {
+        if dismissedText == textView.text, dismissedText != nil { return }
+        dismissedText = nil
+        guard enabled, let query = activeQuery(in: textView) else {
+            hide()
+            return
+        }
+        guard let snapshot = snapshotProvider?() else {
+            hide()
+            onMissingMembers?()
+            return
+        }
+        if editor !== textView { hide() }
+        editor = textView
+        let preservingSelection = currentQuery == query
+        currentQuery = query
+        let loading = snapshot.memberCount == 0 && onMissingMembers != nil
+        if loading { onMissingMembers?() }
+        panel.update(items: snapshot.candidates(for: query.query), isLoading: loading,
+                     preservingSelection: preservingSelection)
+        onNeedsLayout?()
+    }
+
+    func hide() {
+        currentQuery = nil
+        editor = nil
+        guard !panel.isHidden || panel.superview != nil else { return }
+        panel.dismiss()
+        onNeedsLayout?()
+    }
+
+    private func activeQuery(in textView: UITextView) -> ComposerMentionQueryState? {
+        guard textView.isEditable, textView.markedTextRange == nil, let text = textView.attributedText else {
+            return nil
+        }
+        return ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: textView.selectedRange)
+    }
+
+    private func select(_ candidate: ComposerMentionCandidate) {
+        guard !panel.isHidden, let editor, let query = activeQuery(in: editor), query == currentQuery,
+              let snapshot = snapshotProvider?(), snapshot.groupPrimary == candidate.groupPrimary,
+              snapshot.candidates(for: query.query).contains(candidate) else {
+            hide()
+            return
+        }
+        hide()
+        onSelect?(candidate, query.replacementRange)
+    }
+}
+
 struct ComposerMentionCandidate: Equatable {
     let memberId: String
     let nickname: String
@@ -6163,6 +6368,12 @@ struct ComposerMentionCandidate: Equatable {
     let jid: String?
     let secondaryText: String
     let isMentionAll: Bool
+    /// Ephemeral UI scope. Never serialize the owner's identity into an outgoing reference.
+    var groupPrimary: String?
+    var avatarOwner: String?
+    var avatarURL: URL?
+    var badge: String?
+    var memberColorKey: String?
 
     init(
         memberId: String,
@@ -6182,6 +6393,10 @@ struct ComposerMentionCandidate: Equatable {
         self.isMentionAll = isMentionAll
     }
 
+    static var everyoneAlias: String {
+        L10n.text("chat_bottom__mentions_list__item_everyone", fallback: "Everyone")
+    }
+
     static func mentionAll(groupJID: String) -> ComposerMentionCandidate {
         ComposerMentionCandidate(
             memberId: "",
@@ -6189,10 +6404,7 @@ struct ComposerMentionCandidate: Equatable {
             uri: "xmpp:\(groupJID)?members",
             node: nil,
             jid: nil,
-            secondaryText: "Everyone".localizeString(
-                id: "chat_bottom__mentions_list__item_everyone",
-                arguments: []
-            ),
+            secondaryText: ["@all", "@everyone"].joined(separator: " · "),
             isMentionAll: true
         )
     }
@@ -6208,7 +6420,7 @@ struct ComposerMentionCandidate: Equatable {
     }
 
     var mentionEntity: ComposerMentionEntity {
-        ComposerMentionEntity(
+        let entity = ComposerMentionEntity(
             memberId: memberId,
             nickname: nickname,
             uri: uri,
@@ -6216,6 +6428,122 @@ struct ComposerMentionCandidate: Equatable {
             jid: jid,
             isMentionAll: isMentionAll
         )
+        entity.memberColorKey = memberColorKey
+        return entity
+    }
+
+    var displayName: String {
+        isMentionAll ? L10n.text("chat_mention__all_members", fallback: "All members") : nickname
+    }
+}
+
+/// Immutable display ranges. A draft can cross the debounce queue without carrying Realm objects.
+struct ComposerDecorationDraft: Codable {
+    struct Snapshot {
+        let original: ComposerDecorationDraft
+        let text: NSAttributedString
+
+        func data(for body: String) -> Data? {
+            guard text.string.utf8.elementsEqual(body.utf8) else { return nil }
+            let payload = ComposerMentionSerializer.payload(from: text)
+            return ComposerDecorationDraft(body: body, references: original.currentReferences(payload)).data
+        }
+    }
+
+    private struct Span: Codable {
+        let kind: String
+        let start: Int
+        let end: Int
+        let metadata: String
+    }
+
+    private let body: String
+    private let spans: [Span]
+
+    init(body: String, references: [MessageReferenceStorageItem]) {
+        self.body = body
+        spans = references.compactMap { ref in
+            guard [.markup, .quote, .mention].contains(ref.kind), ref.begin >= 0,
+                  ref.begin < ref.end, ref.end <= body.utf16.count else { return nil }
+            return Span(kind: ref.kind.rawValue, start: ref.begin, end: ref.end, metadata: ref.metadata_)
+        }
+    }
+
+    var data: Data? { spans.isEmpty ? nil : try? JSONEncoder().encode(self) }
+
+    static func decode(_ data: Data?, body: String) -> Self? {
+        guard let data, let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.body.utf8.elementsEqual(body.utf8) else { return nil }
+        return value
+    }
+
+    func projected(onto edited: String) -> [MessageReferenceStorageItem] {
+        guard !spans.isEmpty, !edited.isEmpty else { return [] }
+        let old = MessageBodyCoordinates(body)
+        let new = MessageBodyCoordinates(edited)
+        let edit = MessageTextEdit(old: body, new: edited)
+        return spans.compactMap { span in
+            guard let kind = MessageReferenceStorageItem.Kind(rawValue: span.kind),
+                  [.markup, .mention, .quote].contains(kind), span.start < span.end,
+                  let original = old.scalars(forDisplay: span.start..<span.end),
+                  let mapped = edit.map(original, exact: kind == .mention) else { return nil }
+            let display = new.displayRange(mapped)
+            let ref = MessageReferenceStorageItem()
+            ref.kind = kind
+            ref.begin = display.lowerBound
+            ref.end = display.upperBound
+            ref.metadata_ = span.metadata
+            if !old.scalars[original].elementsEqual(new.scalars[mapped]), var metadata = ref.metadata {
+                metadata.removeValue(forKey: "uri")
+                let styles = (metadata["styles"] as? [String] ?? []).filter { $0 != "uri" }
+                metadata["styles"] = styles
+                if kind == .markup && styles.isEmpty && metadata["markupLeaves"] == nil { return nil }
+                ref.metadata = metadata
+            }
+            ref.url = ref.metadata?["uri"] as? String
+            return ref
+        }
+    }
+
+    /// The text view owns mentions. Map their current ranges alongside formatting from the edit snapshot.
+    func currentReferences(_ payload: ComposerMessagePayload) -> [MessageReferenceStorageItem] {
+        var result = projected(onto: payload.body).filter { $0.kind != .mention }
+        for reference in payload.references where reference.kind == .mention {
+            guard let range = ComposerMentionRangeCodec.rawRange(for: reference.range, in: payload.body) else { continue }
+            let copy = MessageReferenceStorageItem(value: reference)
+            copy.begin = range.location
+            copy.end = NSMaxRange(range)
+            result.append(copy)
+        }
+        return result
+    }
+
+    func outgoing(_ payload: ComposerMessagePayload) -> ComposerMessagePayload {
+        guard spans.contains(where: { $0.kind != "mention" }) else { return payload }
+        let refs = currentReferences(payload)
+        let source = MessageBodyCoordinates(payload.body)
+        var markers = Set<Int>()
+        for ref in refs where ref.kind == .quote {
+            guard let range = source.scalars(forDisplay: ref.begin..<ref.end) else { continue }
+            for i in range where i == 0 || source.scalars[i - 1] == "\n" { markers.insert(i) }
+        }
+        var body = ""
+        var offsets = [0]
+        for (i, scalar) in source.scalars.enumerated() {
+            if markers.contains(i) { body += "> " }
+            body.unicodeScalars.append(scalar)
+            offsets.append(offsets[i] + (markers.contains(i) ? 3 : 1))
+        }
+        let target = MessageBodyCoordinates(body)
+        for ref in refs {
+            guard let range = source.scalars(forDisplay: ref.begin..<ref.end) else { continue }
+            let skipMarker = ref.kind != .quote && markers.contains(range.lowerBound)
+            let start = offsets[range.lowerBound] + (skipMarker ? 2 : 0)
+            let wire = target.wire(start..<offsets[range.upperBound], as: .native)
+            ref.begin = wire.lowerBound
+            ref.end = wire.upperBound
+        }
+        return ComposerMessagePayload(body: body, references: refs, groupMentionIntent: payload.groupMentionIntent)
     }
 }
 
@@ -6245,6 +6573,23 @@ struct ComposerMessagePayload {
 }
 
 enum ComposerMentionAllPolicy {
+    static var permissionError: String {
+        L10n.text("chat_mention__all_forbidden",
+                  fallback: "Only group owners and admins can mention everyone. Remove the mention to send.")
+    }
+
+    /// The caller must have an explicit broadcast intent from the original.
+    /// Never infer a broadcast from a typed word or an ambiguous range.
+    static func explicitRange(in text: NSAttributedString) -> NSRange? {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(?<![\p{L}\p{N}_@])@?(?:all|everyone)(?![\p{L}\p{N}_@])"#, options: .caseInsensitive
+        ) else { return nil }
+        let matches = regex.matches(in: text.string, range: NSRange(location: 0, length: text.length)).filter {
+            text.attribute(.composerMention, at: $0.range.location, effectiveRange: nil) == nil
+        }
+        return matches.count == 1 ? matches.first?.range : nil
+    }
+
     static func canPresent(senderRole: GroupMemberRole?) -> Bool {
         senderRole == .admin || senderRole == .owner
     }
@@ -6313,60 +6658,53 @@ enum ComposerBotCommandEditor {
 
 enum ComposerMentionQueryDetector {
     static func activeQuery(in attributedText: NSAttributedString, selectedRange: NSRange) -> ComposerMentionQueryState? {
-        guard selectedRange.length == 0 else { return nil }
-        let text = attributedText.string as NSString
-        guard selectedRange.location <= text.length else { return nil }
-        let location = selectedRange.location
-        let mentionRanges = ComposerMentionEditor.mentionRanges(in: attributedText)
-        if mentionRanges.contains(where: { NSLocationInRange(location, $0) && location > $0.location && location < $0.upperBound }) {
-            return nil
-        }
+        let text = attributedText.string
+        guard selectedRange.length == 0, selectedRange.location >= 0,
+              selectedRange.location <= attributedText.length,
+              let caret = Range(selectedRange, in: text)?.lowerBound else { return nil }
 
-        var scanLocation = location
-        while scanLocation > 0 {
-            let previousIndex = scanLocation - 1
-            let character = text.character(at: previousIndex)
-            if character == 64 { // "@"
-                let needsBoundaryCheck = previousIndex > 0
-                if needsBoundaryCheck {
-                    let boundaryCharacter = text.character(at: previousIndex - 1)
-                    if !Self.isBoundaryCharacter(boundaryCharacter) {
-                        return nil
-                    }
+        // Scan only the word to the left of the caret. The @ between a login
+        // and a domain is part of the query, never a new trigger.
+        var index = caret
+        var sawDomain = false
+        while index > text.startIndex {
+            index = text.index(before: index)
+            let character = text[index]
+            if character.isWhitespace { break }
+            if character == "+" {
+                guard index == text.startIndex || text[text.index(before: index)].isWhitespace else { continue }
+                let suffix = text[text.index(after: index)..<caret]
+                if let first = suffix.first, first.isNumber || first == "+" || first == "@" { return nil }
+            } else if character != "@" {
+                continue
+            } else if index != text.startIndex {
+                let previous = text[text.index(before: index)]
+                guard previous != "@" else { return nil }
+                let loginSuffix = "._+-".contains(previous) && text.index(before: index) != text.startIndex &&
+                    !text[text.index(index, offsetBy: -2)].isWhitespace
+                if loginSuffix || (!previous.isWhitespace && !previous.isPunctuation && !previous.isSymbol) {
+                    guard !sawDomain else { return nil }
+                    sawDomain = true
+                    continue
                 }
-                let triggerRange = NSRange(location: previousIndex, length: 1)
-                let replacementRange = NSRange(location: previousIndex, length: location - previousIndex)
-                if mentionRanges.contains(where: { NSIntersectionRange($0, replacementRange).length > 0 }) {
-                    return nil
-                }
-                let query = text.substring(with: NSRange(location: previousIndex + 1, length: location - previousIndex - 1))
-                if query.contains(where: { $0.isWhitespace || $0.isNewline }) {
-                    return nil
-                }
-                return ComposerMentionQueryState(triggerRange: triggerRange, replacementRange: replacementRange, query: query)
             }
-            if Self.isTerminatingCharacter(character) {
-                return nil
+
+            let replacement = NSRange(index..<caret, in: text)
+            var overlapsMention = false
+            attributedText.enumerateAttribute(.composerMention, in: replacement) { value, _, stop in
+                if value is ComposerMentionEntity {
+                    overlapsMention = true
+                    stop.pointee = true
+                }
             }
-            scanLocation -= 1
+            guard !overlapsMention else { return nil }
+            return ComposerMentionQueryState(
+                triggerRange: NSRange(location: replacement.location, length: 1),
+                replacementRange: replacement,
+                query: String(text[text.index(after: index)..<caret])
+            )
         }
         return nil
-    }
-
-    private static func isBoundaryCharacter(_ character: unichar) -> Bool {
-        guard let scalar = UnicodeScalar(character) else {
-            return false
-        }
-        return CharacterSet.whitespacesAndNewlines.contains(scalar)
-            || CharacterSet.punctuationCharacters.contains(scalar)
-            || CharacterSet.symbols.contains(scalar)
-    }
-
-    private static func isTerminatingCharacter(_ character: unichar) -> Bool {
-        guard let scalar = UnicodeScalar(character) else {
-            return true
-        }
-        return CharacterSet.whitespacesAndNewlines.contains(scalar)
     }
 }
 
@@ -6386,6 +6724,8 @@ enum ComposerMentionEditor {
         replacementText: String,
         baseAttributes: [NSAttributedString.Key: Any]
     ) -> ComposerTextMutation? {
+        guard range.location >= 0, range.location <= attributedText.length,
+              range.length >= 0, range.length <= attributedText.length - range.location else { return nil }
         let mentionRanges = mentionRanges(in: attributedText)
         guard !mentionRanges.isEmpty else { return nil }
 
@@ -6407,9 +6747,9 @@ enum ComposerMentionEditor {
 
         guard !affectedRanges.isEmpty else { return nil }
 
-        let replacementRange = affectedRanges.dropFirst().reduce(affectedRanges[0]) { partial, next in
-            NSUnionRange(partial, next)
-        }
+        // Extend the original selection to the token boundaries. Plain text
+        // selected before or after a token must also be replaced.
+        let replacementRange = affectedRanges.reduce(range, NSUnionRange)
         let mutable = NSMutableAttributedString(attributedString: attributedText)
         let replacement = NSAttributedString(string: replacementText, attributes: baseAttributes)
         mutable.replaceCharacters(in: replacementRange, with: replacement)
@@ -6425,15 +6765,39 @@ enum ComposerMentionEditor {
         replacementRange: NSRange,
         entity: ComposerMentionEntity,
         baseAttributes: [NSAttributedString.Key: Any],
-        mentionAttributes: [NSAttributedString.Key: Any]
+        mentionAttributes: [NSAttributedString.Key: Any],
+        atSelection: Bool = false
     ) -> ComposerTextMutation {
         let mutable = NSMutableAttributedString(attributedString: attributedText)
-        let mentionText = entity.normalizedNickname
-        let mention = NSMutableAttributedString(string: mentionText, attributes: mentionAttributes)
-        mention.addAttributes(mentionAttributes, range: NSRange(location: 0, length: mention.length))
-        mention.append(NSAttributedString(string: " ", attributes: baseAttributes))
-        mutable.replaceCharacters(in: replacementRange, with: mention)
-        let location = replacementRange.location + mention.length
+        var target = replacementRange
+        let mention = NSMutableAttributedString(string: entity.normalizedNickname, attributes: mentionAttributes)
+        var trailingSpace = true
+        var skipExistingSpace = false
+        if atSelection {
+            for token in mentionRanges(in: attributedText) where
+                NSIntersectionRange(token, replacementRange).length > 0 ||
+                (replacementRange.location > token.location && replacementRange.location < token.upperBound) {
+                target = NSUnionRange(target, token)
+            }
+            let body = attributedText.string
+            if let range = Range(target, in: body) {
+                if let before = body[..<range.lowerBound].last, !before.isWhitespace, !"([{«".contains(before) {
+                    mention.insert(NSAttributedString(string: " ", attributes: baseAttributes), at: 0)
+                }
+                if let after = body[range.upperBound...].first {
+                    trailingSpace = !after.isWhitespace && !after.isPunctuation
+                    skipExistingSpace = after == " "
+                }
+            }
+        }
+        if !atSelection, let range = Range(target, in: attributedText.string),
+           let after = attributedText.string[range.upperBound...].first {
+            trailingSpace = !after.isWhitespace && !after.isPunctuation
+            skipExistingSpace = after == " "
+        }
+        if trailingSpace { mention.append(NSAttributedString(string: " ", attributes: baseAttributes)) }
+        mutable.replaceCharacters(in: target, with: mention)
+        let location = target.location + mention.length + (skipExistingSpace ? 1 : 0)
         return ComposerTextMutation(
             attributedText: mutable,
             selectedRange: NSRange(location: location, length: 0)
@@ -6513,13 +6877,19 @@ enum ComposerMentionSerializer {
 
     static func attributedText(
         body: String,
+        displayRanges: Bool = false,
         references: [MessageReferenceStorageItem],
         baseAttributes: [NSAttributedString.Key: Any],
         mentionAttributesProvider: (ComposerMentionEntity) -> [NSAttributedString.Key: Any]
     ) -> NSAttributedString {
-        let output = NSMutableAttributedString(string: body, attributes: baseAttributes)
+        let markup = references.filter { $0.kind == .markup || $0.kind == .quote }.map {
+            ChatAttributedBodyReference(storageReference: $0, mentionColor: nil)
+        }
+        let output = NSMutableAttributedString(attributedString: ChatAttributedBodyFormatter.format(
+            body: body, references: markup, attributes: baseAttributes, detectsPlainURLs: false, spoilerMode: .editing))
         for reference in references where reference.kind == .mention {
-            guard let rawRange = ComposerMentionRangeCodec.rawRange(for: reference.range, in: body),
+            guard let rawRange = displayRanges ? reference.range : ComposerMentionRangeCodec.rawRange(for: reference.range, in: body),
+                  rawRange.location >= 0, rawRange.length > 0, NSMaxRange(rawRange) <= output.length,
                   let entity = mentionEntity(from: reference) else {
                 continue
             }

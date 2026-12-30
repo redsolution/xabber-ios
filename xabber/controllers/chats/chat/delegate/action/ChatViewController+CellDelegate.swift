@@ -315,8 +315,14 @@ extension ChatViewController: ContextMenuDelegate {
                 self.editMessageId.accept(nil)
             case "forward":
                 self.showShareViewController([primary])
-            case "copy":
-                if let text = formatSelectedMessagesBodyForCopy(forwardedIdsManual: [primary]) {
+            case "copy", "copy_markdown":
+                let copied: String?
+                if case .attributedText(let text) = datasource[index].kind, ChatMarkdown.isRendered(text) {
+                    copied = value == "copy_markdown" ? ChatMarkdown.source(in: text) : ChatSpoilers.masked(text.string, ranges: ChatSpoilers.markedRanges(in: text))
+                } else {
+                    copied = value == "copy" ? formatSelectedMessagesBodyForCopy(forwardedIdsManual: [primary]) : nil
+                }
+                if let text = copied {
                     UIPasteboard.general.string = text
                     
                     ToastPresenter().presentSuccess(message: L10n.text("chat__message_action__text_copied", fallback: "Text was copied to clipboard"))
@@ -829,6 +835,12 @@ extension ChatViewController: MessageCellDelegate {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
+                guard instance.owner == owner, instance.opponent == jid,
+                      instance.conversationType == conversationType else { return }
+                guard instance.canSendGroupMention(in: realm) else {
+                    ToastPresenter().presentError(message: ComposerMentionAllPolicy.permissionError)
+                    return
+                }
                 try realm.write {
                     instance.state = .sending
                     instance.messageError = nil
@@ -854,6 +866,25 @@ extension ChatViewController: MessageCellDelegate {
     
     func didTapAvatar(in cell: MessageCollectionViewCell) {
         return
+    }
+
+    private func authorMentionCandidate(_ source: ChatGroupAuthorMention) -> ComposerMentionCandidate? {
+        guard owner == source.owner, jid == source.groupJID,
+              !isInSelectionMode.value, !inSearchMode.value, !showSkeletonObserver.value,
+              !isComposerSendAdmissionInFlight, let input = xabberInputView,
+              input.isSendButtonEnabled, input.canInsertAuthorMention,
+              let row = datasource.first(where: { $0.primary == source.messagePrimary }),
+              !row.isFakeMessage, ChatGroupAuthorMention(message: row) == source else { return nil }
+        return mentionSnapshot?.candidate(memberID: source.memberID)
+    }
+
+    func canMentionGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool {
+        authorMentionCandidate(source) != nil
+    }
+
+    func didTapGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool {
+        guard let candidate = authorMentionCandidate(source) else { return false }
+        return xabberInputView.insertAuthorMention(candidate)
     }
     
     func didTap(in cell: MessageCollectionViewCell) {
@@ -980,7 +1011,13 @@ extension ChatViewController: MessageCellDelegate {
             ]]
         }
         dismissKeyboard()
-        CM.showMenu(viewTargeted: cell.contentView, delegate: self, animated: true)
+        if case .attributedText(let text) = item.kind,
+           let copyIndex = CM.items.first?.firstIndex(where: { $0.value == "copy" }),
+           let action = ChatMarkdown.copyAction(in: text) {
+            CM.items[0].insert(action, at: copyIndex + 1)
+        }
+        CM.showMenu(viewTargeted: cell.contentView, delegate: self, animated: true,
+                    messageBubble: (cell as? MessageContentCell)?.messageContainerView)
     }
 
     private func pinnedMessageContextMenuItem(

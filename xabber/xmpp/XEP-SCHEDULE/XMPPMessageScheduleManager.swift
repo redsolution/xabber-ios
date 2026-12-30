@@ -265,7 +265,8 @@ class XMPPMessageScheduleManager: AbstractXMPPManager {
         payload: XMPPMessage,
         callback: ScheduleCallback? = nil
     ) -> String? {
-        guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: conversation, storage: omemo2OptOutStorage) else {
+        guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: conversation, conversationType: conversationType,
+                                               storage: omemo2OptOutStorage) else {
             callback?(.failure(.sendRejected))
             return nil
         }
@@ -297,6 +298,9 @@ class XMPPMessageScheduleManager: AbstractXMPPManager {
             deliverAt: deliverAt,
             payload: payload
         )
+        if conversationType == .regular {
+            OMEMO2OptOutPolicy.bindRegularRoute(to: iq, owner: owner, peer: destination.bare)
+        }
         let draft = ScheduleDraft(
             conversation: destination.bare,
             conversationType: conversationType,

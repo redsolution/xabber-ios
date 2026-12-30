@@ -1045,6 +1045,108 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
         XCTAssertEqual(snapshot.target, .latest)
     }
 
+    private func synchronizedPageWithOlderHistory(_ repository: RealmArchiveCoverageRepository) async throws {
+        let ids = ["20", "10"] + (1...78).map { "row-\($0)" }
+        for id in ids + ["older-a", "older-b", "older-c"] {
+            try persistMessage(primary: "p" + id, archivedID: id)
+        }
+        let request = makeRequest(queryID: "previous-connection")
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ids, primaryIDs: ids.map { "p" + $0 }, complete: false), for: request)
+        _ = try await repository.commit(page, request: request,
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: request.queryID))
+        retainedRealm.refresh()
+        try retainedRealm.write {
+            let chat = LastChatsStorageItem()
+            chat.owner = conversation.owner
+            chat.jid = conversation.jid
+            chat.conversationType = conversation.conversationType
+            chat.primary = LastChatsStorageItem.genPrimary(jid: chat.jid, owner: chat.owner, conversationType: chat.conversationType)
+            chat.lastMessage = retainedRealm.object(ofType: MessageStorageItem.self, forPrimaryKey: "p20")
+            chat.lastMessageId = "m20"
+            retainedRealm.add(chat, update: .modified)
+        }
+        try markTailSynchronized()
+    }
+
+    func testRepeatedOlderPagingAfterSynchronizedLatestReopen() async throws {
+        let repository = makeRepository()
+        try await synchronizedPageWithOlderHistory(repository)
+        let transport = SynchronizedOpeningTransportSpy(olderPages: [
+            "row-78": "older-a", "older-a": "older-b", "older-b": "older-c"
+        ])
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 42)
+        await engine.attachPresentationDemand(for: conversation, demandID: UUID())
+
+        var boundary = "row-78"
+        for next in ["older-a", "older-b", "older-c"] {
+            await engine.submit(currentTailIntent(.latest))
+            await engine.waitUntilIdleForTesting()
+            guard case .verified(let latest) = await engine.currentState(for: conversation),
+                  case .synchronizedHead = latest.freshnessToken else {
+                return XCTFail("Expected locally synchronized latest")
+            }
+            XCTAssertEqual(latest.verifiedSegment.oldest.rawValue, boundary)
+            let target = ArchiveWindowLocator.older(before: latest.verifiedSegment.oldest)
+            await engine.submit(ArchiveWindowIntent(conversation: conversation, locator: target,
+                contextBefore: 100, contextAfter: 80, priority: .visibleIntegrity))
+            await engine.waitUntilIdleForTesting()
+            guard case .verified(let older) = await engine.currentState(for: conversation),
+                  older.target == target else { return XCTFail("Failed to extend before " + boundary) }
+            XCTAssertEqual(older.freshnessToken, latest.freshnessToken)
+            XCTAssertTrue(older.verifiedSegment.containsSegment(latest.verifiedSegment))
+            XCTAssertEqual(older.messagePrimaryIDs.first, "p" + next)
+            boundary = next
+        }
+        let count = await transport.requestCount
+        XCTAssertEqual(count, 3)
+    }
+
+    func testRejectedOlderCommitDoesNotDownloadSamePageAgain() async throws {
+        let repository = makeRepository()
+        try await synchronizedPageWithOlderHistory(repository)
+        let transport = SynchronizedOpeningTransportSpy(olderPages: ["row-78": "missing-row"])
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 42)
+        await engine.attachPresentationDemand(for: conversation, demandID: UUID())
+        await engine.submit(currentTailIntent(.latest))
+        await engine.waitUntilIdleForTesting()
+        let boundary = try XCTUnwrap(ArchiveCursor(rawValue: "row-78"))
+        for _ in 0..<2 {
+            await engine.submit(currentTailIntent(.older(before: boundary)))
+            await engine.waitUntilIdleForTesting()
+        }
+        let count = await transport.requestCount
+        XCTAssertEqual(count, 1)
+        guard case .verified(let retained) = await engine.currentState(for: conversation) else {
+            return XCTFail("Keep the committed window on local persistence failure")
+        }
+        XCTAssertEqual(retained.verifiedSegment.oldest, boundary)
+    }
+
+    func testOlderResponseCannotExtendReplacedSyncHead() async throws {
+        let repository = makeRepository()
+        try await synchronizedPageWithOlderHistory(repository)
+        let candidate = try await repository.synchronizedHeadFreshness(for: currentTailIntent(.latest), connectionGeneration: 42)
+        let token = try XCTUnwrap(candidate)
+        let request = ArchiveTransportRequest(queryID: "older-stale", conversation: conversation,
+            locator: .older(before: try XCTUnwrap(ArchiveCursor(rawValue: "row-78"))),
+            connectionGeneration: 42, pageSize: 100, contextBefore: 100, contextAfter: 80,
+            proofFingerprint: token.fingerprint, isUnfiltered: true, producesContinuousCoverage: true)
+        try setUnsynchronizedHead(rawArchiveID: "changed")
+        for ids in [["older-a"], []] {
+            let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+                archiveIDs: ids, primaryIDs: ids.map { "p" + $0 }, complete: true), for: request)
+            do {
+                _ = try await repository.commit(page, request: request, freshnessToken: token)
+                XCTFail("Replaced head must invalidate both populated and empty older responses")
+            } catch ArchiveCoverageRepositoryError.staleSyncHead {}
+        }
+    }
+
     func testProductionUnreadOpenUsesSynchronizedRealmCoverageWithoutTransport() async throws {
         let repository = makeRepository()
         _ = try await seedCurrentTailCoverage(repository)
@@ -1704,6 +1806,12 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
 }
 
 private actor SynchronizedOpeningTransportSpy: ArchiveTransport {
+    private let olderPages: [String: String]
+
+    init(olderPages: [String: String] = [:]) {
+        self.olderPages = olderPages
+    }
+
     private(set) var requestCount = 0
     private(set) var referenceCount = 0
 
@@ -1716,7 +1824,13 @@ private actor SynchronizedOpeningTransportSpy: ArchiveTransport {
     func request(_ request: ArchiveTransportRequest,
         priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
         requestCount += 1
-        throw ArchiveTransportError.protocolViolation
+        guard case .older(let boundary) = request.locator, let id = olderPages[boundary.rawValue] else {
+            throw ArchiveTransportError.protocolViolation
+        }
+        return ArchiveTransportReceipt(queryID: request.queryID, connectionGeneration: request.connectionGeneration,
+            resultArchiveIDs: [id], messagePrimaryIDs: ["p" + id], first: id, last: id,
+            complete: false, cheapPageCount: 1, deliveredResultCount: 1, persistedResultCount: 1,
+            intentionallyConsumedResultCount: 0, failedPersistenceCount: 0, finalReceived: true)
     }
 
     func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64,

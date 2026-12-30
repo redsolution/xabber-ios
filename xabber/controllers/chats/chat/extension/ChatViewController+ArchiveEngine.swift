@@ -2415,6 +2415,12 @@ extension ChatViewController {
         }
     }
 
+    internal func captureArchivePageContext() -> ChatDatasourceMappingContext {
+        var context = captureDatasourceMappingContext()
+        context.archiveBase = (datasourceSnapshot, scrollResidentMetadataGeneration, timelineSession?.snapshot)
+        return context
+    }
+
     private func receiveTimelineBoundaryPreparation(
         _ result: ChatTimelineVerifiedBoundaryPreparationResult,
         requestID: UUID,
@@ -2438,7 +2444,7 @@ extension ChatViewController {
             )
         case .prepared(let prepared):
             let mappingJob = beginDatasetMappingJob()
-            let mappingContext = captureDatasourceMappingContext()
+            let mappingContext = captureArchivePageContext()
             let originalResidentWindow = residentDatasetWindow
             datasetMappingQueue.async { [weak self, weak session] in
                 guard let self, let session else { return }
@@ -2617,6 +2623,7 @@ extension ChatViewController {
             restoreAnchor: restoreAnchor,
             presentationOwner: .archiveEngine,
             presentationCommitMode: .atomicInitialFrame,
+            archiveUpdate: mappingResult.archiveUpdate,
             transactionCommitAuthorization: { [weak self, weak session] in
                 guard let self, let session,
                       let current = self.timelineBoundaryRequest else {
@@ -3364,7 +3371,7 @@ extension ChatViewController {
             guard !archiveLocalOutgoingAdmissionInFlightPrimaryIDs.contains(admission.primaryID) else {
                 return false
             }
-            if case .scheduledDelivery = admission.source {
+            if admission.source != .localSend {
                 return isAtLiveTail
             }
             return true
@@ -3391,7 +3398,7 @@ extension ChatViewController {
                         self.archivePendingLocalOutgoingAdmissions.removeValue(
                             forKey: admission.primaryID
                         )
-                    } else if case .scheduledDelivery = admission.source,
+                    } else if admission.source != .localSend,
                               session.snapshot.generation != attemptedGeneration,
                               session.snapshot.state.isResidentAtLiveTail {
                         self.drainPendingLocalOutgoingAdmissions()
@@ -3441,7 +3448,7 @@ extension ChatViewController {
         let base = session.snapshot
         let previousScope = session.verifiedScope
         let mappingJob = beginDatasetMappingJob()
-        let mappingContext = captureDatasourceMappingContext()
+        let mappingContext = captureArchivePageContext()
 
         datasetMappingQueue.async { [weak self, weak session] in
             guard let self, let session,
@@ -3600,6 +3607,7 @@ extension ChatViewController {
             suppressDefaultBottomScroll: true,
             presentationOwner: .archiveEngine,
             presentationCommitMode: .atomicInitialFrame,
+            archiveUpdate: mappingResult.archiveUpdate,
             transactionCommitAuthorization: { [weak self, weak session] in
                 guard let self, let session,
                       self.isCurrentArchiveLiveEdgeAdmission(
@@ -4395,7 +4403,7 @@ extension ChatViewController {
         let mappingJob = beginDatasetMappingJob()
         // The reveal set is part of the immutable mapping epoch. Capture it
         // only after the user's reference has been admitted above.
-        let mappingContext = captureDatasourceMappingContext()
+        let mappingContext = captureArchivePageContext()
         let presentationEpoch = committedTimelineSensitiveRevealEpoch(
             mappingContext: mappingContext
         )
@@ -4505,6 +4513,7 @@ extension ChatViewController {
                     restoreAnchor: restoreAnchor,
                     presentationOwner: .archiveEngine,
                     presentationCommitMode: .atomicInitialFrame,
+                    archiveUpdate: mappingResult.archiveUpdate,
                     transactionCommitAuthorization: { [weak self, weak session] in
                         guard let self, let session else { return false }
                         return self.committedTimelineLocalPresentationToken == token &&
@@ -4749,7 +4758,7 @@ extension ChatViewController {
             return
         }
         let mappingJob = beginDatasetMappingJob()
-        let mappingContext = captureDatasourceMappingContext()
+        let mappingContext = captureArchivePageContext()
         let openingTrace = datasource.isEmpty ? chatOpenPerformanceTraceContext : nil
 
         datasetMappingQueue.async { [weak self, weak session] in
@@ -4995,6 +5004,7 @@ extension ChatViewController {
                         restoreAnchor: effectiveRestoreAnchor,
                         presentationOwner: .archiveEngine,
                         presentationCommitMode: .atomicInitialFrame,
+                        archiveUpdate: mappingResult.archiveUpdate,
                         transactionCommitAuthorization: { [weak self, weak session] in
                             guard let self, let session,
                                   self.timelineSession === session,
@@ -5068,6 +5078,9 @@ extension ChatViewController {
                             }
                             self.archiveWindowCommittedCoverageGeneration =
                                 snapshot.coverageGeneration
+                            if snapshot.target == .latest || targetFirstFramePlan.canCompletePreparation {
+                                self.animateCommittedScrollDown(request: commitReceipt.initialTargetFirstFrameRequest)
+                            }
                             self.archiveExplicitLatestIntentID = nil
                             self.savedPositionCachePresentationContext = nil
                             self.syncCurrentPage(

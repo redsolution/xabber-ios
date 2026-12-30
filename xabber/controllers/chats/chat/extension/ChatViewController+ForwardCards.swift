@@ -125,9 +125,9 @@ extension ChatViewController {
         switch action {
         case .openChat:
             guard let jid = card.jid else { return }
-            let type = forwardCardConversationType(owner: card.owner, jid: jid)
+            let type = linkedConversationType(owner: card.owner, jid: jid)
             controller.dismissSheet { [weak self] in
-                self?.openForwardCardChat(owner: card.owner, jid: jid, type: type)
+                self?.openLinkedChat(owner: card.owner, jid: jid, type: type)
             }
         case .addContact:
             guard let jid = card.jid else { return }
@@ -142,7 +142,7 @@ extension ChatViewController {
             guard let jid = card.kind == .group ? card.jid : card.sourceGroup?.jid,
                   forwardCardPrimaryAction(card)?.kind == .openGroup else { return }
             controller.dismissSheet { [weak self] in
-                self?.openForwardCardChat(owner: card.owner, jid: jid, type: .group)
+                self?.openLinkedChat(owner: card.owner, jid: jid, type: .group)
             }
         case .joinGroup:
             guard card.kind == .group, let jid = card.jid,
@@ -154,7 +154,7 @@ extension ChatViewController {
                     try await CanonicalGroupMembershipLifecycle.join(account: account, groupJID: jid)
                     guard !Task.isCancelled, let self, let controller, self.owner == card.owner else { return }
                     controller.dismissSheet { [weak self] in
-                        self?.openForwardCardChat(owner: card.owner, jid: jid, type: .group)
+                        self?.openLinkedChat(owner: card.owner, jid: jid, type: .group)
                     }
                 } catch {
                     guard !Task.isCancelled, let self, let controller, self.owner == card.owner else { return }
@@ -169,7 +169,7 @@ extension ChatViewController {
         }
     }
 
-    private func forwardCardConversationType(owner: String, jid: String) -> ClientSynchronizationManager.ConversationType {
+    func linkedConversationType(owner: String, jid: String) -> ClientSynchronizationManager.ConversationType {
         if owner == self.owner, jid == self.jid { return conversationType }
         return (try? WRealm.safe())?.objects(LastChatsStorageItem.self)
             .filter("owner == %@ AND jid == %@", owner, jid).first?.conversationType
@@ -177,17 +177,27 @@ extension ChatViewController {
             ?? .regular
     }
 
-    private func openForwardCardChat(owner: String, jid: String,
-                                     type: ClientSynchronizationManager.ConversationType) {
+    func openLinkedChat(owner: String, jid: String,
+                        type: ClientSynchronizationManager.ConversationType, archivedId: String? = nil) {
         guard self.owner == owner else { return }
-        if self.jid == jid, conversationType == type { return }
+        let request = archivedId.map {
+            ChatOpenMessageRequest(chatJid: jid, owner: owner, conversationType: type,
+                anchor: ChatMessageAnchorRef(messagePrimary: nil, archivedId: $0, messageId: nil,
+                                             authorId: nil, bodyFingerprint: nil, sourceDate: nil),
+                highlight: true, markReadOnVisible: false, source: .directOpenAtMessage)
+        }
+        if self.jid == jid, conversationType == type {
+            if let request { queueOpenMessageRequest(request) }
+            return
+        }
         if let leftMenuDelegate {
-            leftMenuDelegate.openChatlistWithChat(owner: owner, jid: jid, conversationType: type, configure: nil)
+            leftMenuDelegate.openChatlistWithChat(owner: owner, jid: jid, conversationType: type, openMessageRequest: request, configure: nil)
         } else {
             let chat = ChatViewController()
             chat.owner = owner
             chat.jid = jid
             chat.conversationType = type
+            if let request { chat.queueOpenMessageRequest(request) }
             showStacked(chat, in: self)
         }
     }

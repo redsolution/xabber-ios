@@ -395,7 +395,10 @@ class NotificationService: UNNotificationServiceExtension {
         PushNotificationLocalization.prepareForIncomingRequest(
             appGroupSuiteName: appGroupSuiteName.isEmpty ? nil : appGroupSuiteName
         )
-        let mutableContent = request.content.mutableCopy() as? UNMutableNotificationContent
+        let fallback = RichNotificationPresentationPolicy.pushFallbackContent(
+            from: request.content, appName: CommonConfigManager.shared.config.app_name,
+            soundEnabled: NotificationSoundPreferences.current.isEnabled(for: .message)
+        )
         completeBestAttemptContent()
         cancelOutstandingWork()
         let generation: UInt = completionQueue.sync {
@@ -404,7 +407,6 @@ class NotificationService: UNNotificationServiceExtension {
             wipeStartedPending = wipePendingAtStart
             self.contentHandler = contentHandler
             didCompleteContent = false
-            let content = mutableContent ?? UNMutableNotificationContent()
             self.donatedInteractionIDs = []
             self.currentNode = nil
             self.pushData = nil
@@ -412,16 +414,8 @@ class NotificationService: UNNotificationServiceExtension {
             self.notificationType = .none
             self.identifier = request.identifier
             self.editMark = ""
-            self.bestAttemptContent = content
-            self.bestAttemptContent.sound = NotificationSoundPreferences.current.isEnabled(for: .message) ? .default : nil
-            self.bestAttemptContent.title = CommonConfigManager.shared.config.app_name
-            self.bestAttemptContent.body = localizedNewMessage
+            self.bestAttemptContent = fallback
             return requestGeneration
-        }
-        guard mutableContent != nil else {
-            trace("fallback", "reason=immutable_content")
-            completeContent(request.content)
-            return
         }
         guard !wipeMarker.shouldNeutralizeRequest(
             startGeneration: initialWipeGeneration,

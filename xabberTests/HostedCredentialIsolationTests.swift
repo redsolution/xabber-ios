@@ -3,13 +3,48 @@ import SwiftKeychainWrapper
 @testable import xabber
 
 final class HostedCredentialIsolationTests: XCTestCase {
+    func testAppAndPushExtensionConfigureStorageGroupsForTheSelectedHost() throws {
+        let host = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let push = try XCTUnwrap(Bundle(url: plugins.appendingPathComponent("xabber-push-extension.appex")))
+        XCTAssertEqual(push.bundleIdentifier, host + StorageIdentity.extensionSuffix)
+        let group = CredentialsManager.uniqueKeychainAccessGroup()
+        let prefix = try XCTUnwrap(group.split(separator: ".").first)
+        XCTAssertEqual(group, "\(prefix).\(host)")
+        for bundle in [Bundle.main, push] {
+            XCTAssertEqual(bundle.object(forInfoDictionaryKey: CredentialsManager.keychainAccessGroupInfoKey) as? String, group)
+            XCTAssertEqual(bundle.object(forInfoDictionaryKey: "XabberApplicationGroup") as? String, "group." + host)
+        }
+        if case .testHost = StorageIdentity.current {
+            let appGroup = CredentialsManager.uniqueAccessGroup()
+            XCTAssertEqual(appGroup, "group." + host)
+            XCTAssertNotNil(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup))
+            let extensionIdentity = try XCTUnwrap(StorageIdentity(bundleIdentifier: push.bundleIdentifier, isExtension: true))
+            let extensionStore = CredentialsManager.resolvedCredentialsStore(
+                base: bundledStore, identity: extensionIdentity, environment: [:], arguments: []
+            )
+            XCTAssertEqual(extensionStore.uniqueAccessGroup, appGroup)
+        }
+    }
+
+    func testDedicatedHostColdLaunchNeverSelectsApplicationCredentials() throws {
+        try XCTSkipUnless(Bundle.main.bundleIdentifier == "xabber.ios.codex-hosted-tests")
+        let coldLaunch = CredentialsManager.resolvedCredentialsStore(
+            base: bundledStore, environment: [:], arguments: []
+        )
+        XCTAssertNotEqual(coldLaunch.uniqueServiceName, bundledStore.uniqueServiceName)
+        XCTAssertNotEqual(coldLaunch.uniqueAccessGroup, bundledStore.uniqueAccessGroup)
+        XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(isPushKit: false, environment: [:]))
+        XCTAssertNotNil(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(environment: [:]))
+    }
+
     func testSearchMockFixtureUsesIsolatedPreferencesAndKeychainService() {
         let environment = ["XABBER_SEARCH_MOCK_UI_TEST": "1", "XABBER_CHAT_PERFORMANCE_UI_TEST": "1"]
-        let isolated = CredentialsManager.resolvedCredentialsStore(base: bundledStore, environment: environment,
+        let isolated = CredentialsManager.resolvedCredentialsStore(base: bundledStore, identity: .application, environment: environment,
             arguments: ["--xabber-chat-performance-fixture", "small"], processIdentifier: 101)
         XCTAssertNotEqual(isolated.uniqueAccessGroup, bundledStore.uniqueAccessGroup)
         XCTAssertNotEqual(isolated.uniqueServiceName, bundledStore.uniqueServiceName)
-        let withoutFixture = CredentialsManager.resolvedCredentialsStore(base: bundledStore, environment: environment,
+        let withoutFixture = CredentialsManager.resolvedCredentialsStore(base: bundledStore, identity: .application, environment: environment,
             arguments: [], processIdentifier: 101)
         XCTAssertEqual(withoutFixture.uniqueAccessGroup, bundledStore.uniqueAccessGroup)
     }
@@ -80,7 +115,7 @@ final class HostedCredentialIsolationTests: XCTestCase {
         let base = bundledStore
 
         let resolved = CredentialsManager.resolvedCredentialsStore(
-            base: base,
+            base: base, identity: .application,
             environment: [:],
             processIdentifier: 101
         )
@@ -97,7 +132,7 @@ final class HostedCredentialIsolationTests: XCTestCase {
         ]
 
         let resolved = CredentialsManager.resolvedCredentialsStore(
-            base: base,
+            base: base, identity: .application,
             environment: environment,
             processIdentifier: 101
         )
@@ -114,7 +149,7 @@ final class HostedCredentialIsolationTests: XCTestCase {
         ]
 
         let resolved = CredentialsManager.resolvedCredentialsStore(
-            base: base,
+            base: base, identity: .application,
             environment: environment,
             processIdentifier: 101
         )
@@ -127,7 +162,7 @@ final class HostedCredentialIsolationTests: XCTestCase {
         let base = bundledStore
 
         let resolved = CredentialsManager.resolvedCredentialsStore(
-            base: base,
+            base: base, identity: .application,
             environment: hostedUnitTestEnvironment,
             processIdentifier: 101
         )
@@ -137,19 +172,19 @@ final class HostedCredentialIsolationTests: XCTestCase {
             base.uniqueServiceName + CredentialsManager.hostedXCTestServiceSuffix
         )
         XCTAssertNotEqual(resolved.uniqueServiceName, base.uniqueServiceName)
-        XCTAssertEqual(resolved.uniqueAccessGroup, base.uniqueAccessGroup)
+        XCTAssertNotEqual(resolved.uniqueAccessGroup, base.uniqueAccessGroup)
     }
 
     func testHostedCredentialNamespaceIsStableAcrossTestHostProcesses() {
         let base = bundledStore
 
         let first = CredentialsManager.resolvedCredentialsStore(
-            base: base,
+            base: base, identity: .application,
             environment: hostedUnitTestEnvironment,
             processIdentifier: 101
         )
         let second = CredentialsManager.resolvedCredentialsStore(
-            base: base,
+            base: base, identity: .application,
             environment: hostedUnitTestEnvironment,
             processIdentifier: 102
         )
@@ -172,10 +207,59 @@ final class HostedCredentialIsolationTests: XCTestCase {
         )
         XCTAssertEqual(
             CredentialsManager.uniqueServiceName(),
-            bundledStore.uniqueServiceName + CredentialsManager.hostedXCTestServiceSuffix
+            bundledStore.uniqueServiceName + StorageIdentity.current.testServiceSuffix
         )
         XCTAssertNotEqual(CredentialsManager.uniqueServiceName(), bundledStore.uniqueServiceName)
-        XCTAssertEqual(CredentialsManager.uniqueAccessGroup(), bundledStore.uniqueAccessGroup)
+        XCTAssertNotEqual(CredentialsManager.uniqueAccessGroup(), bundledStore.uniqueAccessGroup)
+    }
+
+    func testTestAppAndExtensionAreIsolatedWithEveryCombinationOfLaunchFlags() throws {
+        for host in ["xabber.ios.codex-hosted-tests", "org.example.custom-qa"] {
+            let app = try XCTUnwrap(StorageIdentity(bundleIdentifier: host, isExtension: false))
+            let service = try XCTUnwrap(StorageIdentity(
+                bundleIdentifier: host + ".xabber-push-extension", isExtension: true
+            ))
+            XCTAssertEqual(app, service)
+            let expected = CredentialsManager.resolvedCredentialsStore(base: bundledStore, identity: app, environment: [:])
+            XCTAssertNotEqual(expected.uniqueServiceName, bundledStore.uniqueServiceName)
+            XCTAssertNotEqual(expected.uniqueAccessGroup, bundledStore.uniqueAccessGroup)
+            for mask in 0..<8 {
+                let environment = combination(mask)
+                for identity in [app, service] {
+                    let actual = CredentialsManager.resolvedCredentialsStore(
+                        base: bundledStore, identity: identity, environment: environment
+                    )
+                    XCTAssertEqual(actual.uniqueServiceName, expected.uniqueServiceName)
+                    XCTAssertEqual(actual.uniqueAccessGroup, expected.uniqueAccessGroup)
+                }
+                let normal = CredentialsManager.resolvedCredentialsStore(
+                    base: bundledStore, identity: .application, environment: environment
+                )
+                XCTAssertEqual(normal.uniqueServiceName == bundledStore.uniqueServiceName, mask != 7)
+            }
+        }
+    }
+
+    func testMissingOrAmbiguousSignedIdentityCannotSelectProduction() {
+        for id in [nil, "", "$(PRODUCT_BUNDLE_IDENTIFIER)", " app", "host..qa"] as [String?] {
+            XCTAssertNil(StorageIdentity(bundleIdentifier: id, isExtension: false))
+        }
+        XCTAssertNil(StorageIdentity(bundleIdentifier: "xabber.ios", isExtension: true))
+        XCTAssertNil(StorageIdentity(bundleIdentifier: StorageIdentity.defaultTestHost, isExtension: false,
+                                     primaryIdentifier: StorageIdentity.defaultTestHost))
+        XCTAssertNil(StorageIdentity(bundleIdentifier: "xabber.ios.xabber-push-extension", isExtension: false))
+        XCTAssertEqual(StorageIdentity(bundleIdentifier: "xabber.ios", isExtension: false), .application)
+        XCTAssertEqual(StorageIdentity(bundleIdentifier: "xabber.ios.xabber-push-extension", isExtension: true),
+                       .application)
+    }
+
+    private func combination(_ mask: Int) -> [String: String] {
+        let flags = hostedUnitTestEnvironment.sorted { $0.key < $1.key }
+        var result: [String: String] = [:]
+        for (index, item) in flags.enumerated() where mask & (1 << index) != 0 {
+            result[item.key] = item.value
+        }
+        return result
     }
 
     private var bundledStore: CredentialsManager.CredentialsStore {

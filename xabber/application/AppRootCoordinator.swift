@@ -608,6 +608,8 @@ final class AppRootCoordinator: NSObject {
 
     private(set) var splitController: UISplitViewController?
     private(set) var tabController: UITabBarController?
+    private weak var splitMenu: LeftMenuViewController?
+    private var didDisconnect = false
     var minimizedBotApp: BotMiniAppMinimizedHandle?
     private var minimizedBotAppBarHost: MinimizedBotAppBarHost?
 
@@ -765,7 +767,7 @@ final class AppRootCoordinator: NSObject {
             pendingRebuildUserInfo = userInfo
             return
         }
-        let accountPresence = AccountManager.shared.accountStorePresence()
+        let accountPresence = AccountManager.shared.accountStorePresence(recoveringDeletions: true)
         guard accountPresence != .unavailable else {
             needsRootRebuild = true
             pendingRebuildUserInfo = userInfo
@@ -788,6 +790,7 @@ final class AppRootCoordinator: NSObject {
             to: window
         )
         splitController = nil
+        splitMenu = nil
         tabController = nil
         NotifyManager.shared.leftMenuDelegate = nil
         clearPresentedModalStateForRootRebuild()
@@ -797,24 +800,7 @@ final class AppRootCoordinator: NSObject {
             interfaceType: CommonConfigManager.shared.interfaceType
         ) {
         case .onboarding:
-            // A successful last-account Realm deletion can be interrupted before
-            // its post-cleanup callback removes the installation PIN. Reconcile
-            // that state only after Realm has conclusively reported no accounts.
-            do {
-                if try PasscodeCredentialStore.shared.enrollmentState() != .notEnrolled {
-                    try PasscodeCredentialStore.shared.clear()
-                }
-            } catch {
-                needsRootRebuild = true
-                pendingRebuildUserInfo = userInfo
-                _ = PasscodeLockCoordinator.shared.showAccountStoreBlocker(
-                    mainWindow: window
-                ) { [weak self] in
-                    self?.retryRootAfterAccountStoreError()
-                }
-                return
-            }
-            CredentialsManager.shared.clearKeyachain()
+            // An empty Realm is not proof of logout. Only the deletion journal can resume cleanup.
             DispatchQueue.main.async {
                 AccountManager.shared.connectingUsers.accept(Set<String>())
             }
@@ -880,7 +866,7 @@ final class AppRootCoordinator: NSObject {
             ApplicationStateManager.shared.runPincodeTask(animated: false, force: true)
             return
         }
-        let accountPresence = AccountManager.shared.accountStorePresence()
+        let accountPresence = AccountManager.shared.accountStorePresence(recoveringDeletions: true)
         guard accountPresence != .unavailable else {
             (PasscodeLockCoordinator.shared.visibleWindow?.rootViewController
                 as? PasscodeWipeBlockingViewController)?.showAccountStoreError()
@@ -909,6 +895,7 @@ final class AppRootCoordinator: NSObject {
     func discardProtectedContentForWipe() {
         minimizedBotApp?.finish()
         splitController = nil
+        splitMenu = nil
         tabController = nil
         currentPresentedVc = nil
         appDelegate?.splitController = nil
@@ -1017,13 +1004,24 @@ final class AppRootCoordinator: NSObject {
     }
 
     func sceneDidDisconnect() {
+        guard !didDisconnect else { return }
+        didDisconnect = true
+        if Self.active === self {
+            Self.active = nil
+        }
+        // Cancel only this scene's preparations. The pending notification
+        // belongs to the account and can still be opened by a replacement scene.
+        if let splitMenu, NotifyManager.shared.leftMenuDelegate === splitMenu {
+            NotifyManager.shared.leftMenuDelegate = nil
+        }
+        let chatsTab = tabController?.viewControllers?.first as? UINavigationController
+        let chats = splitMenu?.chatsVc ?? (chatsTab?.viewControllers.first as? LastChatsViewController)
+        chats?.resetState()
+        pendingSceneNotificationRequest = nil
         minimizedBotApp?.finish()
         ApplicationStateManager.shared.sceneDidDisconnect(mainWindow: window)
         blurEffectView?.removeFromSuperview()
         blurEffectView = nil
-        if Self.active === self {
-            Self.active = nil
-        }
     }
 
     @discardableResult
@@ -1107,6 +1105,7 @@ final class AppRootCoordinator: NSObject {
         actionIdentifier: String,
         atStart: Bool
     ) -> Bool {
+        guard !didDisconnect else { return false }
         guard !PasscodeLockCoordinator.shared.isProtected else {
             pendingSceneNotificationRequest = (request, actionIdentifier)
             return false
@@ -1153,7 +1152,7 @@ final class AppRootCoordinator: NSObject {
         openMessageRequest: ChatOpenMessageRequest?,
         configure: ((ChatViewController?) -> Void)?
     ) -> Bool {
-        guard !PasscodeLockCoordinator.shared.isProtected else { return false }
+        guard !didDisconnect, !PasscodeLockCoordinator.shared.isProtected else { return false }
         guard Self.canRoute(hasPresentedModal: currentPresentedVc != nil) else {
             return false
         }
@@ -1354,6 +1353,7 @@ final class AppRootCoordinator: NSObject {
             detailNvc
         ]
         splitController = vc
+        splitMenu = primaryVc
         NotifyManager.shared.leftMenuDelegate = primaryVc
         if ContinuousSplitBackgroundExperiment.mode(for: vc) != .inactive {
             return BackgroundRootContainerViewController(contentViewController: vc)
@@ -1417,6 +1417,7 @@ final class AppRootCoordinator: NSObject {
         CommonConfigManager.shared.config.interface_type =
             CommonConfigManager.InterfaceType.tabs.rawValue
         splitController = nil
+        splitMenu = nil
         tabController = nil
         NotifyManager.shared.leftMenuDelegate = nil
         NotifyManager.shared.resetPendingMessageNotificationChatRouteForTesting()
@@ -1447,6 +1448,7 @@ final class AppRootCoordinator: NSObject {
         CommonConfigManager.shared.config.interface_type =
             CommonConfigManager.InterfaceType.tabs.rawValue
         splitController = nil
+        splitMenu = nil
         tabController = nil
         NotifyManager.shared.leftMenuDelegate = nil
         NotifyManager.shared.resetPendingMessageNotificationChatRouteForTesting()

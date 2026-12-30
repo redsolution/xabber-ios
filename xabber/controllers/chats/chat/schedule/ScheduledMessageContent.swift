@@ -1,8 +1,22 @@
 import Foundation
 import XMPPFramework
 
+/// Only a validated, current-level group caption can replace addressing.
+/// A nil edit leaves an existing packet's decorations to the text mapper.
+struct ScheduledMentionEdit {
+    let payload: ComposerMessagePayload
+
+    init?(caption: ChatAttachmentCaptionState, context: ChatAttachmentFlowContext) {
+        guard context.conversationType == .group, let payload = caption.payload(for: context) else { return nil }
+        self.payload = payload
+    }
+}
+
 /// A projection of a scheduled packet onto the existing native message presentation.
 struct ScheduledMessageContent {
+    private typealias Coordinates = MessageBodyCoordinates
+    private typealias Dialect = MessageReferenceDialect
+    private typealias EditableText = MessageTextEdit
     struct Attachment {
         let id: Int
         let reference: MessageReferenceStorageItem
@@ -11,6 +25,9 @@ struct ScheduledMessageContent {
     let body: String
     let references: [MessageReferenceStorageItem]
     let attachments: [Attachment]
+    let mentionIntent: GroupMessageMentionIntent
+
+    var previewBody: String { ChatSpoilers.preview(body, references: references) }
 
     private static let referencesNamespace = "https://xabber.com/protocol/references"
     private static let fileNamespace = "https://xabber.com/protocol/files"
@@ -37,11 +54,12 @@ struct ScheduledMessageContent {
             }
             return Attachment(id: file.index, reference: fileReferences.remove(at: index))
         }
-        for reference in references where reference.kind == .markup || reference.kind == .mention {
+        for reference in references where [.markup, .mention, .quote].contains(reference.kind) {
             reference.begin = max(0, reference.begin - projection.leadingUTF16)
             reference.end = max(0, reference.end - projection.leadingUTF16)
         }
-        return Self(body: projection.body, references: references, attachments: attachments)
+        return Self(body: projection.body, references: references, attachments: attachments,
+                    mentionIntent: GroupMessageMentionsCodec.decode(from: source.message))
     }
 
     static func makeMessage(
@@ -78,6 +96,11 @@ struct ScheduledMessageContent {
         )
         message.setXmlns(SCEReceivePolicy.client)
         guard (try? MessageManager.validatePreparedContentSize(message)) != nil else { return nil }
+        if additionalChildren.contains(where: { getReferenceType($0) == "forward" }) {
+            // Reparse the serialized carrier just as the live forwarding path
+            // does, so inherited namespaces match those seen by the receiver.
+            return try? ForwardStanzaCompatibility.message(xml: message.xmlString)
+        }
         return message
     }
 
@@ -120,7 +143,8 @@ struct ScheduledMessageContent {
         body: String,
         retainedAttachmentIDs: [Int]?,
         addedAttachmentXML: [String],
-        conversationType: ClientSynchronizationManager.ConversationType = .regular
+        conversationType: ClientSynchronizationManager.ConversationType = .regular,
+        mentions: ScheduledMentionEdit? = nil
     ) -> XMPPMessage? {
         guard let source = Source(message), !references(in: message).contains(where: isSticker) else { return nil }
         let projection = Projection(source)
@@ -143,6 +167,8 @@ struct ScheduledMessageContent {
         let projectedText = EditableText(old: projection.body, new: newBody)
         let result = source.message
         let originalMentionTargets = markupMentionTargets(in: result)
+        let groupNS = "https://xabber.com/protocol/groups"
+        let priorMentions = SCEReceivePolicy.children(of: result, named: "mentions", xmlns: groupNS)
         var raw = ""
         var outputRanges: [(reference: DDXMLElement, range: Range<Int>)] = []
         let oldReferences = references(in: result)
@@ -160,7 +186,7 @@ struct ScheduledMessageContent {
 
         guard !raw.isEmpty || !attachments.isEmpty else { return nil }
         for (index, reference) in oldReferences.enumerated() {
-            if mediaIDs.contains(index) {
+            if mediaIDs.contains(index) || (mentions != nil && isGroupMemberDecoration(reference)) {
                 reference.detach()
                 continue
             }
@@ -173,6 +199,29 @@ struct ScheduledMessageContent {
                 continue
             }
             outputRanges.append((reference, (displayStart + mapped.lowerBound)..<(displayStart + mapped.upperBound)))
+        }
+        if let formatted = mentions?.payload {
+            guard conversationType == .group, formatted.body == body else { return nil }
+            priorMentions.forEach { $0.detach() }
+            let caption = Coordinates(newBody)
+            let draft = MessageStorageItem()
+            draft.references.append(objectsIn: formatted.references)
+            for reference in draft.createReferences() {
+                guard let range = caption.range(of: reference, as: .native), !range.isEmpty else { return nil }
+                outputRanges.append((reference, (displayStart + range.lowerBound)..<(displayStart + range.upperBound)))
+                result.addChild(reference)
+            }
+            if formatted.groupMentionIntent != .absent {
+                guard let container = GroupMessageMentionsCodec.encode(
+                    formatted.groupMentionIntent, capabilityGranted: formatted.groupMentionAllCapabilityGranted,
+                    senderRole: formatted.groupMentionSenderRole
+                ) else { return nil }
+                result.addChild(container)
+            }
+        } else if newBody != projection.body, GroupMessageMentionsCodec.decode(from: result) == .all {
+            // Legacy string edits have no token identity. An altered caption
+            // must not retain an invisible request to notify the whole room.
+            priorMentions.forEach { $0.detach() }
         }
         for file in attachments {
             guard let copy = file.reference.copy() as? DDXMLElement else { return nil }
@@ -190,7 +239,7 @@ struct ScheduledMessageContent {
         } else {
             result.addBody(raw)
         }
-        removeStaleGroupMentionTargets(originalMentionTargets, from: result)
+        if mentions == nil { removeStaleGroupMentionTargets(originalMentionTargets, from: result) }
         guard (try? MessageManager.validatePreparedContentSize(result)) != nil else { return nil }
         return result
     }
@@ -199,6 +248,15 @@ struct ScheduledMessageContent {
         guard case .members = GroupMessageMentionsCodec.decode(from: message) else { return [] }
         let references = parseReferences(message, primary: "", jid: message.to?.bare ?? "", owner: message.from?.bare ?? "")
         return Set(GroupMessageMentionsCodec.memberIDs(from: references))
+    }
+
+    private static func isGroupMemberDecoration(_ reference: DDXMLElement) -> Bool {
+        guard getReferenceType(reference) == "mention" else { return false }
+        let markup = "https://xabber.com/protocol/markup"
+        let uri = reference.element(forName: "link", xmlns: markup)?.stringValue
+            ?? reference.element(forName: "mention", xmlns: markup)?.stringValue
+        guard let uri else { return false }
+        return GroupMessageMentionsCodec.canonicalMentionMemberID(from: uri) != nil
     }
 
     private static func removeStaleGroupMentionTargets(_ original: Set<String>, from message: XMPPMessage) {
@@ -275,66 +333,6 @@ struct ScheduledMessageContent {
         let begin = body.unicodeScalars.count
         body.append(fallback)
         mapped.append((reference, begin..<(begin + fallback.unicodeScalars.count)))
-    }
-
-    private enum Dialect {
-        case native
-        case web
-    }
-
-    /// Boundaries in plain scalars, the native escaped scalar form, and Web escaped UTF-16.
-    private struct Coordinates {
-        let scalars: [Unicode.Scalar]
-        private let native: [Int]
-        private let web: [Int]
-
-        init(_ string: String) {
-            scalars = Array(string.unicodeScalars)
-            var native = [0], web = [0]
-            var scalarOffset = 0, utf16Offset = 0
-            for scalar in scalars {
-                let width: Int
-                switch scalar {
-                case "&": width = 5
-                case "<", ">": width = 4
-                case "\"", "'": width = 6
-                default: width = 1
-                }
-                scalarOffset += width
-                utf16Offset += width + (scalar.value > 0xFFFF ? 1 : 0)
-                native.append(scalarOffset)
-                web.append(utf16Offset)
-            }
-            self.native = native
-            self.web = web
-        }
-
-        func range(of reference: DDXMLElement, as dialect: Dialect) -> Range<Int>? {
-            let offsets = dialect == .native ? native : web
-            guard let begin = reference.attributeStringValue(forName: "begin").flatMap(Int.init),
-                  let end = reference.attributeStringValue(forName: "end").flatMap(Int.init),
-                  let lower = Self.find(begin, in: offsets), let upper = Self.find(end, in: offsets),
-                  lower <= upper else { return nil }
-            return lower..<upper
-        }
-
-        func wire(_ range: Range<Int>, as dialect: Dialect) -> Range<Int> {
-            let offsets = dialect == .native ? native : web
-            return offsets[range.lowerBound]..<offsets[range.upperBound]
-        }
-
-        func text(in range: Range<Int>) -> String {
-            String(String.UnicodeScalarView(scalars[range]))
-        }
-
-        private static func find(_ value: Int, in offsets: [Int]) -> Int? {
-            var lower = 0, upper = offsets.count
-            while lower < upper {
-                let middle = lower + (upper - lower) / 2
-                if offsets[middle] < value { lower = middle + 1 } else { upper = middle }
-            }
-            return lower < offsets.count && offsets[lower] == value ? lower : nil
-        }
     }
 
     private struct File {
@@ -452,15 +450,23 @@ struct ScheduledMessageContent {
         init(_ source: Source) {
             let scalars = source.coordinates.scalars
             var removed = Array(repeating: false, count: scalars.count)
+            var sourceRanges: [Range<Int>] = []
             var files: [File] = []
-            let admitted = admittedMessageContentReferenceIndices(in: source.message)
-            for (index, reference) in references(in: source.message).enumerated() where admitted.contains(index) {
+            let admitted = messageContentProjection(in: source.message)
+            for (index, reference) in references(in: source.message).enumerated() {
+                guard let projection = admitted[index] else { continue }
                 if let file = File(index: index, reference: reference) { files.append(file) }
                 guard let range = source.range(of: reference) else { continue }
                 if removesText(reference) {
                     for index in range { removed[index] = true }
-                } else if getReferenceType(reference) == "quote" {
-                    for index in range where scalars[index] == ">" { removed[index] = true }
+                    continue
+                }
+                if projection.isSource { sourceRanges.append(range) }
+                if projection.isQuote {
+                    for index in range where scalars[index] == ">" && (index == 0 || scalars[index - 1] == "\n") {
+                        removed[index] = true
+                        if index + 1 < range.upperBound, scalars[index + 1] == " " { removed[index + 1] = true }
+                    }
                 }
             }
             var visible: [Unicode.Scalar] = [], offsets = [0]
@@ -469,8 +475,10 @@ struct ScheduledMessageContent {
                 offsets.append(visible.count)
             }
             let whitespace = CharacterSet.whitespacesAndNewlines
-            let first = visible.firstIndex { !whitespace.contains($0) } ?? visible.count
-            let last = visible.lastIndex { !whitespace.contains($0) }.map { $0 + 1 } ?? first
+            let first = min(visible.firstIndex { !whitespace.contains($0) } ?? visible.count,
+                            sourceRanges.map { offsets[$0.lowerBound] }.min() ?? visible.count)
+            let last = max(visible.lastIndex { !whitespace.contains($0) }.map { $0 + 1 } ?? first,
+                           sourceRanges.map { offsets[$0.upperBound] }.max() ?? first)
             self.firstVisible = first
             self.lastVisible = last
             self.body = String(String.UnicodeScalarView(visible[first..<last]))
@@ -481,111 +489,6 @@ struct ScheduledMessageContent {
 
         func visibleOffset(_ raw: Int) -> Int {
             max(firstVisible, min(lastVisible, rawToVisible[raw])) - firstVisible
-        }
-    }
-
-    private struct EditableText {
-        private struct Change {
-            let old: Range<Int>
-            let new: Range<Int>
-        }
-
-        let old: [Unicode.Scalar]
-        let new: [Unicode.Scalar]
-        let edited: String
-        let prefix: Int
-        let suffix: Int
-        private let changes: [Change]
-
-        init(old: String, new: String) {
-            self.old = Array(old.unicodeScalars)
-            self.new = Array(new.unicodeScalars)
-            self.edited = new
-            prefix = zip(self.old, self.new).prefix { $0 == $1 }.count
-            suffix = zip(self.old.dropFirst(prefix).reversed(), self.new.dropFirst(prefix).reversed())
-                .prefix { $0 == $1 }.count
-            changes = Self.changedSpans(
-                self.old[prefix..<(self.old.count - suffix)],
-                self.new[prefix..<(self.new.count - suffix)]
-            )
-        }
-
-        func map(_ range: Range<Int>, exact: Bool) -> Range<Int>? {
-            guard !range.isEmpty else { return nil }
-            if range.upperBound <= prefix { return range }
-            let delta = new.count - old.count
-            if range.lowerBound >= old.count - suffix {
-                return (range.lowerBound + delta)..<(range.upperBound + delta)
-            }
-            // Preserve an unchanged label within the modified region only when its placement is unambiguous.
-            let needle = String(String.UnicodeScalarView(old[range]))
-            if let match = edited.range(of: needle, options: .literal),
-               edited.range(of: needle, options: .literal, range: match.upperBound..<edited.endIndex) == nil {
-                let begin = edited[..<match.lowerBound].unicodeScalars.count
-                return begin..<(begin + range.count)
-            }
-            let begin = mappedBoundary(range.lowerBound, isEnd: false)
-            let end = mappedBoundary(range.upperBound, isEnd: true)
-            guard begin < end else { return nil }
-            let mapped = begin..<end
-            // A changed link or mention label may no longer identify the original target.
-            return !exact || old[range].elementsEqual(new[mapped]) ? mapped : nil
-        }
-
-        private func mappedBoundary(_ index: Int, isEnd: Bool) -> Int {
-            var displacement = 0
-            for change in changes {
-                if index < change.old.lowerBound { break }
-                if index <= change.old.upperBound {
-                    if change.old.isEmpty {
-                        return isEnd ? change.new.lowerBound : change.new.upperBound
-                    }
-                    let distance = (index - change.old.lowerBound) * change.new.count / change.old.count
-                    return change.new.lowerBound + distance
-                }
-                displacement = change.new.upperBound - change.old.upperBound
-            }
-            return index + displacement
-        }
-
-        private static func changedSpans(
-            _ old: ArraySlice<Unicode.Scalar>,
-            _ new: ArraySlice<Unicode.Scalar>
-        ) -> [Change] {
-            guard !old.isEmpty || !new.isEmpty else { return [] }
-            // Typical edits diff only the interior after equal prefix/suffix.
-            // Bound work when a very large body is replaced in one edit.
-            guard old.count <= 2048, new.count <= 2048 else {
-                return [Change(old: old.startIndex..<old.endIndex, new: new.startIndex..<new.endIndex)]
-            }
-            let diff = new.difference(from: old)
-            func offset(_ change: CollectionDifference<Unicode.Scalar>.Change) -> Int {
-                switch change {
-                case .insert(let offset, _, _), .remove(let offset, _, _): return offset
-                }
-            }
-            let removed = Set(diff.removals.map(offset)), inserted = Set(diff.insertions.map(offset))
-            var x = 0, y = 0, startX = 0, startY = 0
-            var changes: [Change] = []
-            func recordGap() {
-                if x != startX || y != startY {
-                    changes.append(Change(old: (old.startIndex + startX)..<(old.startIndex + x),
-                                          new: (new.startIndex + startY)..<(new.startIndex + y)))
-                }
-            }
-            while x < old.count && y < new.count {
-                if removed.contains(x) { x += 1; continue }
-                if inserted.contains(y) { y += 1; continue }
-                recordGap()
-                x += 1
-                y += 1
-                startX = x
-                startY = y
-            }
-            x = old.count
-            y = new.count
-            recordGap()
-            return changes
         }
     }
 }

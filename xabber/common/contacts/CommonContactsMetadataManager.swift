@@ -396,11 +396,9 @@ final class PushNotificationAvatarStore {
         return true
     }
 
-    private static func defaultRootURL() -> URL? {
+    static func defaultRootURL(groupID: String = CredentialsManager.uniqueAccessGroup()) -> URL? {
         FileManager.default
-            .containerURL(
-                forSecurityApplicationGroupIdentifier: CredentialsManager.uniqueAccessGroup()
-            )?
+            .containerURL(forSecurityApplicationGroupIdentifier: groupID)?
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)
             .appendingPathComponent("PushAvatars", isDirectory: true)
@@ -735,7 +733,11 @@ class CommonContactsMetadataManager: NSObject {
     }
     
     public func getItem(owner: String, jid: String) -> Metadata {
-        guard let userDefaults = UserDefaults.init(suiteName: CredentialsManager.uniqueAccessGroup()) else {
+        getItem(owner: owner, jid: jid, suite: CredentialsManager.uniqueAccessGroup())
+    }
+
+    func getItem(owner: String, jid: String, suite: String) -> Metadata {
+        guard let userDefaults = UserDefaults(suiteName: suite) else {
             return Metadata(jid: jid, owner: owner, username: nil, avatarUrl: nil, avatarOriginalUrl: nil)
         }
         if let metadata: [String: Any] = userDefaults.dictionary(forKey: ["contacts_metadata", owner, jid].prp()) {

@@ -791,8 +791,8 @@ class PushNotificationsManager: AbstractXMPPManager {
         return true
     }
 
-    static public func removeDefaultsForPush(target: String, jid: String) {
-        if let record = try? CredentialsManager.staticGetPushCredentials(for: target), record.jid == jid {
+    static public func removeDefaultsForPush(target: String, jid: String, removeCredential: Bool = true) {
+        if removeCredential, let record = try? CredentialsManager.staticGetPushCredentials(for: target), record.jid == jid {
             CredentialsManager.shared.removePushCredentials(for: target)
         }
         if let defaults = UserDefaults.init(suiteName: CredentialsManager.uniqueAccessGroup()) {

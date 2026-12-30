@@ -13,7 +13,8 @@ import MaterialComponents.MDCPalettes
 class TimeMarkerView: UIView {
     
     internal var indicatorWidth: CGFloat = 0
-    internal var withBackplate: Bool = false
+    private var withBackplate = false
+    private var backplateRadius: CGFloat = 0
     
     internal let indicatorView: UIButton = {
         let view = UIButton(frame: CGRect(square: 12))
@@ -45,6 +46,8 @@ class TimeMarkerView: UIView {
     }
     
     func configure(text: NSAttributedString, indicator: IndicatorType, withBackplate: Bool) {
+        self.withBackplate = withBackplate
+        layer.cornerRadius = withBackplate ? backplateRadius : 0
         self.textLabel.textColor = UIColor(red: 158.0 / 255.0, green: 158.0 / 255.0, blue: 158.0 / 255.0, alpha: 1)
         self.textLabel.attributedText = withBackplate ? Self.backplateText(text) : text
         switch indicator {
@@ -97,7 +100,10 @@ class TimeMarkerView: UIView {
                 self.indicatorWidth = 12
         }
         self.frame = frame
-        self.layer.cornerRadius = rad
+        // Reuse may bind text before or after the collection applies geometry.
+        // Only a visible photo backplate needs rounded clipping.
+        backplateRadius = rad
+        self.layer.cornerRadius = withBackplate ? rad : 0
         self.layer.masksToBounds = true
 //        self.textLabel.textColor = UIColor.white
         self.textLabel.frame = CGRect(

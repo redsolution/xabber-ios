@@ -109,10 +109,11 @@ enum AppLaunchEnvironmentPolicy {
 
     static func shouldAutoconnectAccounts(
         isPushKit: Bool,
+        identity: StorageIdentity = .current,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         arguments: [String] = ProcessInfo.processInfo.arguments
     ) -> Bool {
-        guard !isPushKit else { return false }
+        guard identity == .application, !isPushKit else { return false }
         guard !PushExtensionDiagnostics.isOfflineHostRun(environment: environment) else { return false }
 
         #if DEBUG || CHAT_PERFORMANCE_LAB
@@ -130,6 +131,7 @@ enum AppLaunchEnvironmentPolicy {
     }
 
     static func isolatedStorageDescriptor(
+        identity: StorageIdentity = .current,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         arguments: [String] = ProcessInfo.processInfo.arguments,
         processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
@@ -145,7 +147,7 @@ enum AppLaunchEnvironmentPolicy {
         }
         #endif
 
-        guard HostedXCTestIsolationPolicy.isEnabled(environment: environment) else {
+        guard HostedXCTestIsolationPolicy.isEnabled(environment: environment, identity: identity) else {
             return nil
         }
 

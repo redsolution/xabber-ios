@@ -686,6 +686,34 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
         XCTAssertEqual(store.olderCallCount, 1)
     }
 
+    func testLocalArchivePagePublishesExactlyThePreparedOrderOnce() throws {
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: makeMessages(1...1_000)))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(501...1_000), target: .latest, generation: 1)
+        ))
+        let done = expectation(description: "prepared local archive")
+        let generation = session.snapshot.generation
+        session.prepareVerifiedLocalBoundary(.older, expectedGeneration: generation) { result in
+            defer { done.fulfill() }
+            guard case .prepared(let page) = result,
+                  case .local(let candidate) = session.inspectPreparedVerifiedLocalBoundary(page) else {
+                return XCTFail("Expected a locally verified page")
+            }
+            XCTAssertEqual(session.snapshot.generation, generation)
+            XCTAssertEqual(page.residentIndex?.count, candidate.items.count)
+            guard case .local(let committed) = session.commitPreparedVerifiedLocalBoundary(page) else {
+                return XCTFail("Prepared page failed to commit")
+            }
+            XCTAssertEqual(committed.items.map(\.primary), candidate.items.map(\.primary))
+            XCTAssertEqual(committed.state, candidate.state)
+            XCTAssertEqual(committed.residentIndex.primaryIndexByID, page.residentIndex?.primaryIndexByID)
+            guard case .invalidProof = session.commitPreparedVerifiedLocalBoundary(page) else {
+                return XCTFail("A local page must be consumed once")
+            }
+        }
+        wait(for: [done], timeout: 3)
+    }
+
     func testPreparedVerifiedWindowDoesNotMutateSessionUntilCommit() throws {
         let store = BlockingVirtualTimelineSessionStore(
             messages: makeMessages(1...1_000)
@@ -720,6 +748,10 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
             session.commitPreparedArchiveEngineVerifiedWindow(prepared)
         )
         XCTAssertEqual(committed.items.map(\.primary), primaryIDs(401...1_000))
+        XCTAssertEqual(prepared.residentIndex.primaryIndexByID, committed.residentIndex.primaryIndexByID)
+        for (index, item) in candidate.items.enumerated() {
+            XCTAssertEqual(committed.residentIndex.primaryIndexByID[item.primary], index)
+        }
         XCTAssertEqual(session.verifiedScope?.coverageGeneration, 2)
         XCTAssertNil(session.commitPreparedArchiveEngineVerifiedWindow(prepared))
     }
@@ -963,6 +995,41 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
         XCTAssertNil(admitted)
         XCTAssertEqual(session.snapshot.generation, older.generation)
         XCTAssertNil(session.snapshot.item(primary: incoming.primary))
+    }
+
+    func testSentCarbonAndIncomingFollowTwoLocalSendsWithoutReopening() throws {
+        let messages = makeMessages(1...1_004)
+        let rows = Array(messages.suffix(4))
+        for (index, row) in rows.enumerated() {
+            row.outgoing = index < 3
+            row.archivedId = ""
+            row.mamArchiveId = ""
+        }
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: messages))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        let key = ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular)
+        for row in rows.prefix(2) {
+            _ = try XCTUnwrap(session.admitLocalOutgoing(.init(conversation: key, primaryID: row.primary)))
+        }
+        XCTAssertNil(session.admitLocalOutgoing(.init(conversation: key, primaryID: rows[2].primary, source: .sentCarbon(generation: 41))))
+        let presented = Set(session.snapshot.items.map(\.primary))
+        let carbon = ChatTimelineLocalOutgoingAdmission(conversation: key, primaryID: rows[2].primary, source: .sentCarbon(generation: 42))
+        let sent = try XCTUnwrap(session.admitLocalOutgoing(carbon))
+        XCTAssertEqual(sent.items.last?.primary, rows[2].primary)
+        XCTAssertEqual(session.admitLocalOutgoing(carbon)?.generation, sent.generation)
+        let received = try XCTUnwrap(session.admitLiveIncoming(.init(conversation: key, primaryIDs: [rows[3].primary], connectionGeneration: 42)))
+        XCTAssertEqual(received.items.suffix(4).map(\.primary), rows.map(\.primary))
+        XCTAssertEqual(received.provisionalLiveIncomingPrimaryIDs, [rows[3].primary])
+        XCTAssertEqual(received.sentCarbonPrimaryIDs, [rows[2].primary])
+        for snapshot in [sent, received] {
+            XCTAssertEqual(ChatTimelineStoreSnapshotPresentationPolicy.action(
+                for: snapshot, currentSessionGeneration: snapshot.generation,
+                presentedPrimaryIDs: presented, hasCommittedArchivePresentation: true,
+                isShowingSkeleton: false, hasPendingArchiveApply: false
+            ), .apply)
+        }
     }
 
     func testLiveIncomingRejectsWrongConversationAndOutgoingRows() throws {

@@ -333,19 +333,6 @@ public class InlineAudiosGridView: InlineAttachmentView {
         
         var url: URL?
         
-        let stack: UIStackView = {
-            let stack = UIStackView()
-            
-            stack.axis = .horizontal
-            stack.alignment = .center
-            stack.distribution = .fill
-            stack.spacing = 8
-            stack.isLayoutMarginsRelativeArrangement = true
-            stack.layoutMargins = UIEdgeInsets(top: 0, bottom: 0, left: 4, right: 4)
-            
-            return stack
-        }()
-        
         let iconButton: PulseButton = {
             let button = PulseButton(frame: CGRect(square: 36))
             
@@ -363,17 +350,6 @@ public class InlineAudiosGridView: InlineAttachmentView {
             }
             
             return button
-        }()
-        
-        let contentStack: UIStackView = {
-            let stack = UIStackView()
-            
-            stack.axis = .vertical
-            stack.alignment = .leading
-            stack.distribution = .fill
-            stack.spacing = 0
-            
-            return stack
         }()
         
         let waveform: AudioVisualizationView = {
@@ -415,7 +391,6 @@ public class InlineAudiosGridView: InlineAttachmentView {
             fatalError("init(coder:) has not been implemented")
         }
         
-        let activityIndicator: UIActivityIndicatorView = UIActivityIndicatorView(style: .medium)
         var palette: MDCPalette = .amber
         private let downloadTrackLayer = CAShapeLayer()
         private let downloadProgressLayer = CAShapeLayer()
@@ -433,20 +408,6 @@ public class InlineAudiosGridView: InlineAttachmentView {
             addSubview(waveform)
             addSubview(durationLabel)
             configureDownloadProgressLayers()
-//            addSubview(stack)
-//            stack.fillSuperview()
-//            stack.addArrangedSubview(iconButton)
-//            stack.addArrangedSubview(contentStack)
-//            contentStack.addArrangedSubview(waveform)
-//            contentStack.addArrangedSubview(durationLabel)
-//            NSLayoutConstraint.activate([
-//                iconButton.widthAnchor.constraint(equalToConstant: 36),
-//                iconButton.heightAnchor.constraint(equalToConstant: 36),
-//                waveform.heightAnchor.constraint(equalToConstant: 20),
-//                waveform.leftAnchor.constraint(equalTo: contentStack.leftAnchor),
-//                waveform.rightAnchor.constraint(equalTo: contentStack.rightAnchor),
-//                durationLabel.heightAnchor.constraint(equalToConstant: 20)
-//            ])
         }
 
         private func layoutAudioContent() {
@@ -624,8 +585,6 @@ public class InlineAudiosGridView: InlineAttachmentView {
             }
             iconButton.accessibilityIdentifier = primary.isEmpty ? nil
                 : "chat.attachment.voice.\(Data(primary.utf8).base64EncodedString()).\(accessibilityState)\(witness)"
-            activityIndicator.removeFromSuperview()
-            activityIndicator.stopAnimating()
             iconButton.backgroundColor = palette.tint500
             downloadTrackLayer.isHidden = true
             downloadProgressLayer.isHidden = true
@@ -726,6 +685,9 @@ public class InlineAudiosGridView: InlineAttachmentView {
     }
 
     
+    // Bound the retained waveform hierarchy to one per grid. It must not
+    // participate in playback, hit testing or layout while detached.
+    private var spareVoiceView: AudioView?
     public var views: [AudioView] = []
     var stateProvider: ((AudioAttachment) -> VoiceMessagePlaybackState)?
     
@@ -763,6 +725,7 @@ public class InlineAudiosGridView: InlineAttachmentView {
         views.forEach { view in
             view.prepareForReuse()
             view.removeFromSuperview()
+            if spareVoiceView == nil { spareVoiceView = view }
         }
         views.removeAll()
         contentViews.removeAll()
@@ -796,8 +759,15 @@ public class InlineAudiosGridView: InlineAttachmentView {
         prepareGrid(attachments).enumerated().forEach {
             index, rect in
             let item = attachments[index]
-//            if let url = item.url {
-            let view = AudioView(frame: rect, url: item.url)
+            let view: AudioView
+            if let spareVoiceView {
+                view = spareVoiceView
+                self.spareVoiceView = nil
+                view.frame = rect
+                view.url = item.url
+            } else {
+                view = AudioView(frame: rect, url: item.url)
+            }
             view.palette = palette
             view.delegate = self.delegate
             let duration = item.duration as TimeInterval
@@ -812,7 +782,6 @@ public class InlineAudiosGridView: InlineAttachmentView {
             )
             addSubview(view)
             views.append(view)
-//            }
         }
     }
 

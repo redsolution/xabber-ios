@@ -207,13 +207,14 @@ final class LocalRichNotificationScheduler {
         self.isSoundEnabled = isSoundEnabled
     }
 
-    func schedule(_ request: LocalRichNotificationRequest) {
+    @discardableResult
+    func schedule(_ request: LocalRichNotificationRequest) -> Task<Void, Never>? {
         let identifier = request.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !identifier.isEmpty,
               reserve(identifier) else {
-            return
+            return nil
         }
-        Task(priority: .utility) { [weak self] in
+        return Task(priority: .utility) { [weak self] in
             guard let self else { return }
             defer { self.release(identifier) }
             await self.perform(request, identifier: identifier)

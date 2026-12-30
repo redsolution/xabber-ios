@@ -42,15 +42,59 @@ private func credentialsDiagnosticHash(_ value: String) -> String {
     return String(format: "%016llx", hash)
 }
 
+/// The signed bundle selects the maximum scope of this process. XCTest flags can
+/// narrow the application scope, but their absence can never promote a test host.
+enum StorageIdentity: Equatable {
+    case application
+    case testHost(String)
+
+    static let extensionSuffix = ".xabber-push-extension"
+    static let defaultTestHost = "xabber.ios.codex-hosted-tests"
+
+    init?(bundleIdentifier: String?, isExtension: Bool, primaryIdentifier: String = "xabber.ios") {
+        guard let id = bundleIdentifier, primaryIdentifier != Self.defaultTestHost,
+              id.hasSuffix(Self.extensionSuffix) == isExtension else { return nil }
+        let host = isExtension ? String(id.dropLast(Self.extensionSuffix.count)) : id
+        for value in [host, primaryIdentifier] {
+            guard !value.isEmpty, !value.hasPrefix("."), !value.hasSuffix("."),
+                  !value.contains(".."), !value.hasSuffix(Self.extensionSuffix),
+                  value.utf8.allSatisfy({ byte in
+                      (48...57).contains(byte) || (65...90).contains(byte) ||
+                      (97...122).contains(byte) || byte == 45 || byte == 46
+                  }) else { return nil }
+        }
+        self = host == primaryIdentifier ? .application : .testHost(host)
+    }
+
+    static let current: Self = {
+        let bundle = Bundle.main
+        guard let primary = bundle.object(forInfoDictionaryKey: "XabberPrimaryBundleIdentifier") as? String,
+              let value = Self(bundleIdentifier: bundle.bundleIdentifier,
+                               isExtension: bundle.bundleURL.pathExtension == "appex",
+                               primaryIdentifier: primary) else {
+            // A malformed signed product cannot safely select any Keychain service.
+            preconditionFailure("Missing or invalid storage identity in signed product")
+        }
+        return value
+    }()
+
+    var testServiceSuffix: String {
+        if case .testHost(let host) = self, host != Self.defaultTestHost {
+            return ".hosted-xctest." + host
+        }
+        return ".hosted-xctest"
+    }
+}
+
 enum HostedXCTestIsolationPolicy {
     static let hostedXCTestEnvironmentKey = "XCTestConfigurationFilePath"
     static let disableAccountAutoconnectEnvironmentKey = "XABBER_DISABLE_ACCOUNT_AUTOCONNECT"
     static let isolatedStorageEnvironmentKey = "XABBER_ISOLATED_STORAGE"
 
-    static func isEnabled(environment: [String: String]) -> Bool {
-        environment[hostedXCTestEnvironmentKey] != nil
+    static func isEnabled(environment: [String: String], identity: StorageIdentity = .current) -> Bool {
+        identity != .application || (environment[hostedXCTestEnvironmentKey] != nil
             && environment[disableAccountAutoconnectEnvironmentKey] == "1"
-            && environment[isolatedStorageEnvironmentKey] == "1"
+            && environment[isolatedStorageEnvironmentKey] == "1")
     }
 }
 
@@ -85,7 +129,7 @@ class CredentialsManager: NSObject {
         var uniqueAccessGroup: String
     }
 
-    static let hostedXCTestServiceSuffix = ".hosted-xctest"
+    static let hostedXCTestServiceSuffix = StorageIdentity.application.testServiceSuffix
 
     #if DEBUG || CHAT_PERFORMANCE_LAB
     static func isSearchMockFixture(environment: [String: String], arguments: [String]) -> Bool {
@@ -102,6 +146,7 @@ class CredentialsManager: NSObject {
 
     static func resolvedCredentialsStore(
         base: CredentialsStore,
+        identity: StorageIdentity = .current,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         arguments: [String] = ProcessInfo.processInfo.arguments,
         processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
@@ -115,13 +160,20 @@ class CredentialsManager: NSObject {
                                     uniqueAccessGroup: "xabber.search.mock-ui.preferences")
         }
         #endif
-        guard HostedXCTestIsolationPolicy.isEnabled(environment: environment) else {
+        guard HostedXCTestIsolationPolicy.isEnabled(environment: environment, identity: identity) else {
             return base
         }
 
+        // A dedicated host and its extension share only their own signed container.
+        // Flags inside the primary app must still select private test preferences.
+        let preferences: String
+        switch identity {
+        case .testHost(let host): preferences = "group." + host
+        case .application: preferences = "xabber.test.preferences" + identity.testServiceSuffix
+        }
         return CredentialsStore(
-            uniqueServiceName: base.uniqueServiceName + hostedXCTestServiceSuffix,
-            uniqueAccessGroup: base.uniqueAccessGroup
+            uniqueServiceName: base.uniqueServiceName + identity.testServiceSuffix,
+            uniqueAccessGroup: preferences
         )
     }
 
@@ -130,7 +182,8 @@ class CredentialsManager: NSObject {
     private static let cachedBundledCredentialsStore: CredentialsStore? = {
         guard let path = Bundle.main.path(forResource: "credential_store", ofType: "plist"),
               let xml = FileManager.default.contents(atPath: path),
-              let value = try? PropertyListDecoder().decode(CredentialsStore.self, from: xml) else {
+              let value = try? PropertyListDecoder().decode(CredentialsStore.self, from: xml),
+              !value.uniqueServiceName.isEmpty, !value.uniqueAccessGroup.isEmpty else {
             return nil
         }
         return value
@@ -141,12 +194,16 @@ class CredentialsManager: NSObject {
     }
 
     static func uniqueServiceName() -> String {
-        guard let base = bundledCredentialsStore() else { return "" }
+        guard let base = bundledCredentialsStore() else {
+            preconditionFailure("Missing credential store configuration")
+        }
         return resolvedCredentialsStore(base: base).uniqueServiceName
     }// = "clandestino.keychain"
 
     static func uniqueAccessGroup() -> String {
-        guard let base = bundledCredentialsStore() else { return "" }
+        guard let base = bundledCredentialsStore() else {
+            preconditionFailure("Missing credential store configuration")
+        }
         return resolvedCredentialsStore(base: base).uniqueAccessGroup
     }
 
@@ -372,13 +429,19 @@ class CredentialsManager: NSObject {
 
                 case .credentialRevoked:
                     self.removeCreditionals(for: self.streamManagementEpochKey)
-                    self.isInvalidate = true
-                    self.isBlocked = false
-                    self.callbacks = Array()
+                    self.invalidateCachedCredentials()
                     return nil
                 }
             }
             callbackToRun?()
+        }
+
+        fileprivate func invalidateCachedCredentials() {
+            withLock {
+                isInvalidate = true
+                isBlocked = false
+                callbacks.removeAll()
+            }
         }
         
         public func incrementCounter() {
@@ -568,12 +631,115 @@ class CredentialsManager: NSObject {
         super.init()
     }
     
-    public final func clearKeychain() {
-        let keychain = KeychainWrapper(serviceName: CredentialsManager.uniqueServiceName(),
-                                       accessGroup: CredentialsManager.uniqueKeychainAccessGroup())
-        keychain.removeAllKeys()
+    // The old KeychainWrapper keys use '_' as a separator, which also occurs in JIDs.
+    // Accept only suffixes written by the account stores, including canonical integer IDs.
+    private static func ownsWrappedKey(_ key: String, owner: String) -> Bool {
+        if key == owner { return true }
+        let prefix = owner + "_"
+        guard key.hasPrefix(prefix) else { return false }
+        let suffix = String(key.dropFirst(prefix.count))
+        switch suffix {
+        case "password", "token", "secret", "counter", "validation_key", "stream-management-credential-epoch",
+             "xabberAccountUUID", "xabberAccountLinked", "xabberAccountToken", "xabberAccountTokenExpire",
+             "xabberDeviceId", "pushEndpointRegistration", "deviceId", "registrationId",
+             "identityKeyPublicKey", "identityKeyPrivateKey":
+            return true
+        default:
+            let parts = suffix.split(separator: "_", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let id = Int(parts[0]), String(id) == parts[0] else { return false }
+            return parts[1] == StoredKeyType.preKey.rawValue || parts[1] == StoredKeyType.signedPreKey.rawValue
+        }
     }
-    
+
+    private static func wrappedCredentialRows(pushOnly: Bool) throws -> [[String: Any]] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.uniqueServiceName(),
+            kSecAttrSynchronizable as String: false,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        if pushOnly {
+            query[kSecAttrAccessGroup as String] = Self.uniqueKeychainAccessGroup()
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        } else {
+            query[kSecReturnPersistentRef as String] = true
+        }
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(status) }
+        guard let rows = result as? [[String: Any]] else { throw OMEMO2KeychainError.invalidValue }
+        return rows
+    }
+
+    private static func wrappedKey(in row: [String: Any]) -> String? {
+        guard let generic = row[kSecAttrGeneric as String] as? Data,
+              let key = String(data: generic, encoding: .utf8),
+              row[kSecAttrAccount as String] as? String == key || row[kSecAttrAccount as String] as? Data == generic
+        else { return nil }
+        return key
+    }
+
+    /// Push nodes share the legacy key namespace. Refuse a collision before the
+    /// password path can remove an existing node by name, even after a logout.
+    final func canWriteLoginCredentials(for owner: String) -> Bool {
+        guard let rows = try? Self.wrappedCredentialRows(pushOnly: true) else { return false }
+        return !rows.contains { row in
+            guard row[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlock as String,
+                  let key = Self.wrappedKey(in: row) else { return false }
+            return Self.ownsWrappedKey(key, owner: owner)
+        }
+    }
+
+    /// Old one-time keys and push nodes may outlive their Realm rows. Enumerate metadata
+    /// for the current service, including the default group used by legacy fallback writes.
+    /// Only individual persistent references and the owner's exact OMEMO namespaces are deleted.
+    final func removeAccountCredentials(for owner: String) throws {
+        let address = owner.split(separator: "@", omittingEmptySubsequences: false)
+        guard address.count == 2, address.allSatisfy({ !$0.isEmpty }), !owner.contains("/") else {
+            throw OMEMO2KeychainError.invalidValue
+        }
+        for row in try Self.wrappedCredentialRows(pushOnly: false) {
+            guard let key = Self.wrappedKey(in: row) else { continue }
+            guard let reference = row[kSecValuePersistentRef as String] as? Data else {
+                throw OMEMO2KeychainError.invalidValue
+            }
+            let removal: [String: Any] = [kSecValuePersistentRef as String: reference]
+            // A push key is an opaque server-issued node, even when it resembles a login key.
+            var push: PushCredentialRecord?
+            if row[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlock as String {
+                var lookup = removal
+                lookup[kSecReturnData as String] = true
+                var value: CFTypeRef?
+                let read = SecItemCopyMatching(lookup as CFDictionary, &value)
+                if read == errSecItemNotFound { continue }
+                guard read == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(read) }
+                guard let data = value as? Data else { throw OMEMO2KeychainError.invalidValue }
+                push = try? JSONDecoder().decode(PushCredentialRecord.self, from: data)
+            }
+            guard push.map({ $0.jid == owner }) ?? Self.ownsWrappedKey(key, owner: owner) else { continue }
+            let deleted = SecItemDelete(removal as CFDictionary)
+            guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+                throw OMEMO2KeychainError.operationFailed(deleted)
+            }
+            if push != nil { try? PushTokenInvalidationStore.live?.removeAll(node: key) }
+        }
+        try removeOMEMO2State(for: owner)
+        if isRunningTests {
+            Self.testStoreLock.lock()
+            Self.testDataStore = Self.testDataStore.filter { !Self.ownsWrappedKey($0.key, owner: owner) }
+            Self.testIntStore = Self.testIntStore.filter { !Self.ownsWrappedKey($0.key, owner: owner) }
+            Self.testStoreLock.unlock()
+        }
+        storageLock.lock()
+        defer { storageLock.unlock() }
+        if let item = storage.first(where: { $0.jid == owner }) {
+            item.invalidateCachedCredentials()
+            storage.remove(item)
+        }
+    }
+
     public final func getItem(for jid: String) -> Storage {
         storageLock.lock()
         defer { storageLock.unlock() }
@@ -800,8 +966,10 @@ class CredentialsManager: NSObject {
     /// Updating one item commits ratchet advancement and OPK consumption
     /// together. Errors are propagated; no stale fallback or process cache is
     /// allowed to masquerade as a successful durable write.
-    static func omemo2KeychainUsesAccessGroup(environment: [String: String]) -> Bool {
-        !HostedXCTestIsolationPolicy.isEnabled(environment: environment)
+    static func omemo2KeychainUsesAccessGroup(
+        environment: [String: String], identity: StorageIdentity = .current
+    ) -> Bool {
+        !HostedXCTestIsolationPolicy.isEnabled(environment: environment, identity: identity)
     }
 
     /// Independent from the retired backend's `state-v1` item: equal-sized
@@ -1162,20 +1330,4 @@ class CredentialsManager: NSObject {
         return try JSONDecoder().decode(PushCredentialRecord.self, from: data)
     }
 
-    private final func clearKeychainFull() {
-        let keychain = KeychainWrapper(
-            serviceName: CredentialsManager.uniqueServiceName(),
-            accessGroup: CredentialsManager.uniqueKeychainAccessGroup()
-        )
-        keychain.removeAllKeys()
-    }
-    
-    public final func clearKeyachain() {
-        clearPincodes()
-        clearSignature()
-        if !CommonConfigManager.shared.config.supports_multiaccounts {
-            clearKeychainFull()
-        }
-    }
-    
 }

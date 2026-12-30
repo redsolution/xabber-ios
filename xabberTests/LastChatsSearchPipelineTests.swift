@@ -235,7 +235,8 @@ final class LastChatsSearchPipelineTests: XCTestCase {
         XCTAssertTrue(providers.contains(.localDirectory))
         XCTAssertTrue(providers.contains(.localMessages))
         XCTAssertTrue(providers.contains(.encryptedMessages))
-        XCTAssertEqual(Array(providers.dropFirst(3)), [
+        XCTAssertTrue(providers.contains(.localNotifications))
+        XCTAssertEqual(Array(providers.dropFirst(4)), [
             .remoteArchive(owner: "a@example.com"), .remoteArchive(owner: "b@example.com")
         ])
         XCTAssertEqual(Set(providers).count, providers.count)

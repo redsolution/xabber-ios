@@ -38,7 +38,7 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
 
     func testNormalLaunchCannotEnableIsolatedStorageWithCustomFlags() {
         let descriptor = AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.disableAccountAutoconnectEnvironmentKey: "1",
                 AppLaunchEnvironmentPolicy.isolatedStorageEnvironmentKey: "1"
             ],
@@ -52,7 +52,7 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
         let persistentConfiguration = Realm.Configuration.defaultConfiguration
 
         let descriptor = AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 AppLaunchEnvironmentPolicy.disableAccountAutoconnectEnvironmentKey: "1"
             ],
@@ -65,7 +65,7 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
 
     func testHostedXCTestWithBothFlagsBuildsInMemoryConfiguration() {
         let descriptor = AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: hostedUnitTestEnvironment,
+            identity: .application, environment: hostedUnitTestEnvironment,
             processIdentifier: 101
         )
 
@@ -82,11 +82,11 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
 
     func testEachHostedTestProcessGetsDistinctInMemoryIdentifier() throws {
         let first = AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: hostedUnitTestEnvironment,
+            identity: .application, environment: hostedUnitTestEnvironment,
             processIdentifier: 101
         )
         let second = AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: hostedUnitTestEnvironment,
+            identity: .application, environment: hostedUnitTestEnvironment,
             processIdentifier: 102
         )
 
@@ -99,7 +99,7 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
     func testApplyingIsolatedConfigurationCanBeRestoredWithoutPersistentFileAccess() throws {
         let persistentConfiguration = Realm.Configuration.defaultConfiguration
         let descriptor = try XCTUnwrap(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: hostedUnitTestEnvironment,
+            identity: .application, environment: hostedUnitTestEnvironment,
             processIdentifier: 101
         ))
 
@@ -125,10 +125,10 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
 
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: liveEnvironment
+            identity: .application, environment: liveEnvironment
         ))
         XCTAssertNil(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
-            environment: liveEnvironment,
+            identity: .application, environment: liveEnvironment,
             processIdentifier: 101
         ))
     }
@@ -161,6 +161,26 @@ final class ChatSearchGoalSafetyPolicyTests: XCTestCase {
                 .hasPrefix("xabber-hosted-xctest-") == true
         )
         XCTAssertNil(Realm.Configuration.defaultConfiguration.fileURL)
+    }
+
+    func testDedicatedHostAlwaysDisablesAutoconnectAndUsesVolatileRealm() throws {
+        let host = try XCTUnwrap(StorageIdentity(bundleIdentifier: "org.example.sandbox", isExtension: false))
+        let flags = hostedUnitTestEnvironment.sorted { $0.key < $1.key }
+        for mask in 0..<8 {
+            var environment: [String: String] = [:]
+            for (index, item) in flags.enumerated() where mask & (1 << index) != 0 {
+                environment[item.key] = item.value
+            }
+            XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
+                isPushKit: false, identity: host, environment: environment
+            ))
+            XCTAssertNotNil(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
+                identity: host, environment: environment
+            ))
+            XCTAssertEqual(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(
+                identity: .application, environment: environment
+            ) != nil, mask == 7)
+        }
     }
 
     private var hostedUnitTestEnvironment: [String: String] {

@@ -224,11 +224,28 @@ extension MessageManager {
         senderBag = DisposeBag()
     }
     
+    private func validateOutgoingMention(_ row: MessageStorageItem, in realm: Realm) throws -> Bool {
+        guard row.owner == owner else { return false }
+        guard !row.canSendGroupMention(in: realm) else { return true }
+        let reject = {
+            row.state = .error
+            row.messageError = ComposerMentionAllPolicy.permissionError
+        }
+        if realm.isInWriteTransaction {
+            reject()
+        } else {
+            try realm.write { reject() }
+            LastChats.updateErrorState(for: row.opponent, owner: owner, conversationType: row.conversationType)
+        }
+        return false
+    }
+
     internal func retrySending(item primary: String) {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                guard optOutAllowsOutgoing(to: instance.opponent) else { return }
+                guard optOutAllowsOutgoing(instance) else { return }
+                guard try validateOutgoingMention(instance, in: realm) else { return }
                 guard preparedBatchPredecessorsAllowed(for: instance, in: realm) else { return }
                 let requiresMediaUpload = Self.retryRequiresMediaUpload(instance)
                 if requiresMediaUpload {
@@ -304,7 +321,7 @@ extension MessageManager {
             guard let item = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) else {
                 return false
             }
-            guard optOutAllowsOutgoing(to: item.opponent) else { return false }
+            guard optOutAllowsOutgoing(item) else { return false }
             guard preparedBatchPredecessorsAllowed(for: item, in: realm) else { return false }
             guard item.systemMetadata?["forwardUploadPending"] as? Bool != true else { return false }
             if let groupMentionIntent {
@@ -322,6 +339,7 @@ extension MessageManager {
                 }
             }
             let conversationType = item.conversationType
+            guard try validateOutgoingMention(item, in: realm) else { return false }
             let conversationJID = Self.canonicalOutgoingConversationJID(
                 for: item.opponent,
                 conversationType: conversationType
@@ -556,7 +574,7 @@ extension MessageManager {
             let deferredMessageId = item.messageId
             let deferredConversationType = item.conversationType.rawValue
             sendingAccount.unsafeAction({ (user, stream) in
-                guard self.optOutAllowsOutgoing(to: conversationJID) else {
+                guard self.optOutAllowsOutgoing(to: conversationJID, conversationType: conversationType) else {
                     user.outgoingStanzaWasBlocked(stanza)
                     return
                 }
@@ -577,9 +595,12 @@ extension MessageManager {
                     return
                 }
                 user.action { _, stream in
-                    guard self.optOutAllowsOutgoing(to: conversationJID) else {
+                    guard self.optOutAllowsOutgoing(to: conversationJID, conversationType: conversationType) else {
                         user.outgoingStanzaWasBlocked(stanzaToSend)
                         return
+                    }
+                    if conversationType == .regular {
+                        OMEMO2OptOutPolicy.bindRegularRoute(to: stanzaToSend, owner: self.owner, peer: conversationJID)
                     }
                     if stream === user.xmppStream {
                         user.sendPrimaryStanza(stanzaToSend, replayPolicy: .notReplayable)
@@ -757,6 +778,8 @@ extension MessageManager {
         guard forwardMarkers.count == admittedInlineForwardReferences(in: message).count else {
             throw ForwardOutgoingAdmissionError.mismatchedPreparedContent
         }
+        let coordinates = MessageBodyCoordinates(originalBody)
+        let web = coordinates.dialect(for: allReferences) == .web
         var protected: [(reference: DDXMLElement, begin: Int, end: Int)] = []
         for reference in allReferences {
             if reference.attributeStringValue(forName: "type") == "decoration" {
@@ -764,12 +787,11 @@ extension MessageManager {
                 continue
             }
             guard reference.attributeStringValue(forName: "type") == "mutable" else { continue }
-            guard let begin = Int(reference.attributeStringValue(forName: "begin") ?? ""),
-                  let end = Int(reference.attributeStringValue(forName: "end") ?? ""),
-                  forwardWireSubstring(originalBody, begin: begin, end: end) != nil else {
+            guard let raw = coordinates.range(of: reference, as: web ? .web : .native) else {
                 throw ForwardOutgoingAdmissionError.mismatchedPreparedContent
             }
-            protected.append((reference, begin, end))
+            let native = coordinates.wire(raw, as: .native)
+            protected.append((reference, native.lowerBound, native.upperBound))
         }
         protected.sort { $0.begin < $1.begin }
         var previousEnd = 0
@@ -808,6 +830,22 @@ extension MessageManager {
             message.addChild(copy)
         }
         if let mentions { message.addChild(mentions.copy() as! DDXMLElement) }
+        // A correction keeps the original envelope. Keep its dialect across the entire
+        // new body including moved fallbacks, without modifying nested forwarded stanzas.
+        if web {
+            let target = MessageBodyCoordinates(prefix + body)
+            for ref in SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references")
+                where ref.attributeStringValue(forName: "type") != "data" {
+                guard let range = target.range(of: ref, as: .native) else {
+                    throw ForwardOutgoingAdmissionError.mismatchedPreparedContent
+                }
+                let converted = target.wire(range, as: .web)
+                ref.removeAttribute(forName: "begin")
+                ref.removeAttribute(forName: "end")
+                ref.addAttribute(withName: "begin", integerValue: converted.lowerBound)
+                ref.addAttribute(withName: "end", integerValue: converted.upperBound)
+            }
+        }
         return message
     }
 
@@ -825,11 +863,13 @@ extension MessageManager {
             let realm = try WRealm.safe()
             guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
                   instance.owner == self.owner, instance.outgoing, !instance.isDeleted,
-                  instance.displayAs != .sticker, optOutAllowsOutgoing(to: instance.opponent),
+                  instance.displayAs != .sticker, optOutAllowsOutgoing(instance),
                   let original = try Self.originalMessageForEdit(instance, in: realm),
                   let archive = MessageDeleteManager.archiveJID(for: instance),
                   RewriteV3.target(in: original, by: archive) != nil else { return false }
             let conversationType = instance.conversationType
+            guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+                owner: owner, groupJID: instance.opponent, type: conversationType, in: realm) else { return false }
             let projection = MessageStorageItem()
             projection.groupMentionIntent = groupMentionIntent
             projection.groupMentionSenderRole = groupMentionSenderRole
@@ -1071,6 +1111,10 @@ extension MessageManager {
         groupMentionAllCapabilityGranted: Bool = false
     ) throws -> ForwardOutgoingAdmission {
         let realm = try WRealm.safe()
+        guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+            owner: owner, groupJID: jid, type: conversationType, in: realm) else {
+            throw ForwardOutgoingAdmissionError.gateClosed
+        }
         let sources = try ForwardSourceLoader.load(ids: forwarded, owner: owner, realm: realm)
         var units = try ForwardSendPlanner.plan(sources: sources, comment: legacyBody, intent: intent, options: options)
         // New local attachments need a final authored carrier even when there is
@@ -1184,8 +1228,10 @@ extension MessageManager {
             for row in rows {
                 guard row.save(commitTransaction: false) else { throw ForwardOutgoingAdmissionError.persistenceFailed }
             }
-            realm.object(ofType: LastChatsStorageItem.self,
-                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: conversationType))?.draftMessage = nil
+            let chat = realm.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: conversationType))
+            chat?.draftMessage = nil
+            chat?.draftFormatting = nil
         }
         for row in rows {
             publishLocalOutgoingAdmission(primaryID: row.primary, conversationJID: conversationJID, conversationType: conversationType)
@@ -1232,7 +1278,7 @@ extension MessageManager {
         groupMentionSenderRole: GroupMemberRole? = nil,
         groupMentionAllCapabilityGranted: Bool = false
     ) -> ForwardBatchSendResult {
-        guard optOutAllowsOutgoing(to: jid) else {
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else {
             return .rejected(ForwardOutgoingAdmissionError.gateClosed)
         }
         do {
@@ -1265,7 +1311,7 @@ extension MessageManager {
         botKeyboardAdmission: BotKeyboardReplyAdmission? = nil,
         botWebAppAdmission: BotWebAppCommandAdmission? = nil
     ) -> String {
-        guard optOutAllowsOutgoing(to: jid) else { return "" }
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else { return "" }
         if let botStartIsCurrent {
             guard botStartIsCurrent(), body == BotStartReceipt.commandText, conversationType == .regular,
                   forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
@@ -1294,6 +1340,8 @@ extension MessageManager {
         let originalId = NanoID.new(8)
         do {
             let realm = try  WRealm.safe()
+            guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+                owner: owner, groupJID: jid, type: conversationType, in: realm) else { return "" }
             let conversationJID = Self.canonicalOutgoingConversationJID(for: jid, conversationType: conversationType)
             let instance = MessageStorageItem()
             var legacyBody: String = ""
@@ -1329,6 +1377,7 @@ extension MessageManager {
             instance.groupMentionSenderRole = groupMentionSenderRole
             instance.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
             if references.contains(where: { [.media, .voice].contains($0.kind) }) {
+                instance.projectAttachmentCaptionForDisplay()
                 instance.createLegacyBody()
             }
             if instance.conversationType == .regular && instance.displayAs == .text {
@@ -1435,6 +1484,7 @@ extension MessageManager {
                 let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))
                 if !preserveDraft {
                     chat?.draftMessage = nil
+                    chat?.draftFormatting = nil
                 }
             }
             if let existingBotStartMessageID { return existingBotStartMessageID }
@@ -1575,7 +1625,7 @@ extension MessageManager {
     ) -> Bool {
         let bodyElementName = "body"
         guard [.regular, .group, .saved, .omemo].contains(conversationType),
-              !SCEReceivePolicy.containsOMEMO2(payload), optOutAllowsOutgoing(to: jid),
+              !SCEReceivePolicy.containsOMEMO2(payload), optOutAllowsOutgoing(to: jid, conversationType: conversationType),
               let destination = Self.outboundDestinationJID(for: jid, conversationType: conversationType, resource: nil),
               let body = SCEReceivePolicy.children(of: payload, named: bodyElementName, xmlns: SCEReceivePolicy.client).first?.stringValue
         else { return false }
@@ -1636,7 +1686,7 @@ extension MessageManager {
     }
     
     public func sendSystemMessage(_ body: String, attachments: [MessageReferenceStorageItem], to jid: String, childs: [DDXMLElement] = [], conversationType: ClientSynchronizationManager.ConversationType) {
-        guard optOutAllowsOutgoing(to: jid) else { return }
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else { return }
         do {
             let realm = try  WRealm.safe()
             let conversationJID = Self.canonicalOutgoingConversationJID(for: jid, conversationType: conversationType)
@@ -1687,15 +1737,20 @@ extension MessageManager {
         body: String,
         legacyBody captionLegacyBody: String,
         forwardIntent: ForwardSendIntent = .forward,
-        forwardOptions: ForwardSendOptions = .init()
+        forwardOptions: ForwardSendOptions = .init(),
+        groupMentionIntent: GroupMessageMentionIntent? = nil,
+        groupMentionSenderRole: GroupMemberRole? = nil,
+        groupMentionAllCapabilityGranted: Bool = false
     ) -> String? {
-        guard optOutAllowsOutgoing(to: jid) else { return nil }
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else { return nil }
         if attachments.isEmpty { return nil }
         if !forwarded.isEmpty {
             do {
                 return try admitForwarding(body: body, legacyBody: captionLegacyBody, to: jid, forwarded: forwarded,
                     conversationType: conversationType, references: attachments,
-                    intent: forwardIntent, options: forwardOptions, requiresUpload: true).uploadPrimary
+                    intent: forwardIntent, options: forwardOptions, requiresUpload: true,
+                    groupMentionIntent: groupMentionIntent, groupMentionSenderRole: groupMentionSenderRole,
+                    groupMentionAllCapabilityGranted: groupMentionAllCapabilityGranted).uploadPrimary
             } catch {
                 DDLogDebug("MessageManager: media forwarding admission rejected")
                 return nil
@@ -1703,6 +1758,8 @@ extension MessageManager {
         }
         do {
             let realm = try  WRealm.safe()
+            guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+                owner: owner, groupJID: jid, type: conversationType, in: realm) else { return nil }
             let conversationJID = Self.canonicalOutgoingConversationJID(for: jid, conversationType: conversationType)
             let instance = MessageStorageItem()
             var legacyBody: String = ""
@@ -1728,6 +1785,10 @@ extension MessageManager {
                 instance.applyOutgoingAuthoredTime(try Omemo2PayloadCodec.authoredTime())
             }
             instance.state = .uploading
+            instance.groupMentionIntent = groupMentionIntent
+            instance.groupMentionSenderRole = groupMentionSenderRole
+            instance.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
+            instance.projectAttachmentCaptionForDisplay()
             instance.updatePrimary()
             instance.references.forEach {
                 $0.owner = owner
@@ -1867,7 +1928,7 @@ extension MessageManager {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                guard optOutAllowsOutgoing(to: instance.opponent) else { return }
+                guard optOutAllowsOutgoing(instance) else { return }
                 guard preparedBatchPredecessorsAllowed(for: instance, in: realm) else { return }
                 let opponent = instance.opponent
                 let conversationType = instance.conversationType
@@ -1909,7 +1970,7 @@ extension MessageManager {
         account.unsafeAction({ user, stream in
             guard let realm = try? WRealm.safe(),
                   let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) else { return }
-            guard self.optOutAllowsOutgoing(to: instance.opponent) else {
+            guard self.optOutAllowsOutgoing(instance) else {
                 self.suspendDeferredUploadForOptOut(primary: primary)
                 return
             }
@@ -1917,7 +1978,7 @@ extension MessageManager {
                 do {
                     let realm = try  WRealm.safe()
                     if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                        guard self.optOutAllowsOutgoing(to: instance.opponent) else {
+                        guard self.optOutAllowsOutgoing(instance) else {
                             self.suspendDeferredUploadForOptOut(primary: primary)
                             return
                         }
@@ -1981,8 +2042,14 @@ extension MessageManager {
         })
     }
 
-    private func optOutAllowsOutgoing(to jid: String) -> Bool {
-        OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: omemo2OptOutStorage)
+    private func optOutAllowsOutgoing(_ item: MessageStorageItem) -> Bool {
+        guard item.owner == owner,
+              let type = ClientSynchronizationManager.ConversationType(rawValue: item.conversationType_) else { return false }
+        return optOutAllowsOutgoing(to: item.opponent, conversationType: type)
+    }
+
+    private func optOutAllowsOutgoing(to jid: String, conversationType: ClientSynchronizationManager.ConversationType) -> Bool {
+        OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, conversationType: conversationType, storage: omemo2OptOutStorage)
     }
 
     internal func suspendDeferredUploadForOptOut(primary: String) {

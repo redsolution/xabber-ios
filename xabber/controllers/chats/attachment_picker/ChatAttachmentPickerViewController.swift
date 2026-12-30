@@ -408,7 +408,6 @@ final class ChatAttachmentSelectionComposerBarView: UIView {
     }
 
     var onResetRequested: (() -> Void)?
-    var onCaptionChanged: ((String) -> Void)?
     var onPreferredHeightChanged: ((CGFloat) -> Void)?
     private(set) var selectedCount = 0
     private var isSendEnabled = false
@@ -452,20 +451,13 @@ final class ChatAttachmentSelectionComposerBarView: UIView {
             captionInputView.isUserInteractionEnabled = true
             locationInfoView.isHidden = true
         case .locationInfo(let location):
+            captionInputView.textView.resignFirstResponder()
             captionInputView.isHidden = true
             captionInputView.isUserInteractionEnabled = false
             locationInfoView.isHidden = false
             locationInfoView.apply(location: location)
         }
         notifyPreferredHeightChanged()
-    }
-
-    func updateCaptionText(_ text: String) {
-        guard captionInputView.text != text else {
-            return
-        }
-
-        captionInputView.apply(ChatAttachmentCaptionState(rawText: text))
     }
 
     private func setupView() {
@@ -480,9 +472,6 @@ final class ChatAttachmentSelectionComposerBarView: UIView {
 
         captionInputView.translatesAutoresizingMaskIntoConstraints = false
         captionInputView.accessibilityIdentifier = "chatAttachmentSheet.selectionComposerBar.caption"
-        captionInputView.onTextChanged = { [weak self] text in
-            self?.onCaptionChanged?(text)
-        }
         captionInputView.onPreferredHeightChanged = { [weak self] _ in
             guard let self else {
                 return
@@ -636,6 +625,19 @@ final class ChatAttachmentPickerViewController: UIViewController {
     private(set) var previewViewController: ChatAttachmentPreviewViewController?
     private(set) var presentationState: ChatAttachmentSheetPresentationState = .expanded
     private(set) var captionState = ChatAttachmentCaptionState()
+    var mentionSnapshotProvider: (() -> ComposerMentionSnapshot?)? {
+        didSet {
+            selectionComposerBarView.captionInputView.mentionSnapshotProvider = mentionSnapshotProvider
+            previewViewController?.captionInputView.mentionSnapshotProvider = mentionSnapshotProvider
+        }
+    }
+
+    func refreshMentionSuggestions() {
+        selectionComposerBarView.captionInputView.refreshMentionColors()
+        previewViewController?.captionInputView.refreshMentionColors()
+        selectionComposerBarView.captionInputView.refreshMentionSuggestions()
+        previewViewController?.captionInputView.refreshMentionSuggestions()
+    }
 
     init(
         context: ChatAttachmentFlowContext,
@@ -693,9 +695,8 @@ final class ChatAttachmentPickerViewController: UIViewController {
             for: .touchUpInside
         )
         selectionComposerBarView.isHidden = true
-        selectionComposerBarView.onCaptionChanged = { [weak self] text in
-            guard let self else { return }
-            self.captionState = ChatAttachmentCaptionState(rawText: text)
+        selectionComposerBarView.captionInputView.onStateChanged = { [weak self] state in
+            self?.captionState = state
         }
         selectionComposerBarView.onPreferredHeightChanged = { [weak self] _ in
             self?.updateBottomControls()
@@ -728,6 +729,7 @@ final class ChatAttachmentPickerViewController: UIViewController {
         rootView.addSubview(bottomControlsContainerView)
         bottomControlsContainerView.addSubview(sourceBarView)
         bottomControlsContainerView.addSubview(selectionComposerBarView)
+        selectionComposerBarView.captionInputView.installMentionSuggestions(in: rootView)
         let statusBannerHeightConstraint = statusBannerView.heightAnchor.constraint(equalToConstant: 0)
         self.statusBannerHeightConstraint = statusBannerHeightConstraint
         let previewBarHeightConstraint = selectionPreviewBarView.heightAnchor.constraint(equalToConstant: 0)
@@ -854,7 +856,7 @@ final class ChatAttachmentPickerViewController: UIViewController {
         selectedAttachmentDrafts = []
         captionState.reset()
         selectionComposerBarView.updateMode(.caption)
-        selectionComposerBarView.updateCaptionText("")
+        selectionComposerBarView.captionInputView.apply(captionState)
         sendFeedbackViewModel = nil
         scheduledReview = nil
         shouldShowPreparationStatus = false
@@ -976,7 +978,7 @@ final class ChatAttachmentPickerViewController: UIViewController {
         if drafts.isEmpty {
             captionState.reset()
             selectionComposerBarView.updateMode(.caption)
-            selectionComposerBarView.updateCaptionText("")
+            selectionComposerBarView.captionInputView.apply(captionState)
             currentPreparationTask?.cancel()
             currentPreparationTask = nil
             isPreparingSend = false
@@ -1068,11 +1070,11 @@ final class ChatAttachmentPickerViewController: UIViewController {
         if drafts.count == 1,
            let location = drafts.first?.preparedLocation {
             captionState.reset()
-            selectionComposerBarView.updateCaptionText("")
+            selectionComposerBarView.captionInputView.apply(captionState)
             selectionComposerBarView.updateMode(.locationInfo(location))
         } else {
             selectionComposerBarView.updateMode(.caption)
-            selectionComposerBarView.updateCaptionText(captionState.rawText)
+            selectionComposerBarView.captionInputView.apply(captionState)
             if isAddingToSchedule {
                 selectionComposerBarView.captionInputView.isHidden = true
                 selectionComposerBarView.captionInputView.isUserInteractionEnabled = false
@@ -1145,6 +1147,7 @@ final class ChatAttachmentPickerViewController: UIViewController {
             return
         }
 
+        selectionComposerBarView.captionInputView.textView.resignFirstResponder()
         let preview = ChatAttachmentPreviewViewController(
             drafts: selectedAttachmentDrafts,
             captionState: captionState,
@@ -1152,8 +1155,10 @@ final class ChatAttachmentPickerViewController: UIViewController {
             onCaptionChanged: { [weak self] captionState in
                 guard let self else { return }
                 self.captionState = captionState
+                self.selectionComposerBarView.captionInputView.apply(captionState)
             }
         )
+        preview.captionInputView.mentionSnapshotProvider = mentionSnapshotProvider
         preview.delegate = self
         preview.loadViewIfNeeded()
         previewViewController = preview

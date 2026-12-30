@@ -163,6 +163,7 @@ open class ContextMenu: NSObject {
     private var closeButton = UIButton()
     private var targetedImageView = UIImageView()
     private var menuView = UIView()
+    private weak var messageBubble: UIView?
     public var tableView = UITableView()
     private var tableViewConstraint : NSLayoutConstraint?
     private var zoomedTargetedSize = CGRect()
@@ -224,26 +225,32 @@ open class ContextMenu: NSObject {
         print("Deinit")
     }
     
+    private var requiredMenuHeight: CGFloat {
+        guard !items.isEmpty else { return MenuConstants.MenuDefaultHeight }
+        let count = items.reduce(0) { $0 + $1.count }
+        let rows = CGFloat(count) * MenuConstants.ItemDefaultHeight
+        let accessories = (headerView?.frame.height ?? 0) + (footerView?.frame.height ?? 0)
+        return rows + accessories + CGFloat(items.count - 1) * 8
+    }
+
     // MARK:- Show, Change, Update Menu Functions
-    open func showMenu(viewTargeted: UIView, delegate: ContextMenuDelegate, animated: Bool = true){
+    open func showMenu(viewTargeted: UIView, delegate: ContextMenuDelegate, animated: Bool = true,
+                       messageBubble: UIView? = nil) {
         NotificationCenter.default.addObserver(self, selector: #selector(self.rotated), name: UIDevice.orientationDidChangeNotification, object: nil)
-        let allItems: [ContextMenuItem] = self.items.flatMap({ $0 })
-        let sectionsHeight = CGFloat(self.items.count - 1) * CGFloat(8.0)
-        
-        
         DispatchQueue.main.async {
             self.delegate = delegate
-            self.viewTargeted = viewTargeted
-            if !self.items.isEmpty {
-                self.menuHeight = sectionsHeight + (CGFloat(allItems.count) * self.MenuConstants.ItemDefaultHeight) + (self.headerView?.frame.height ?? 0) + (self.footerView?.frame.height ?? 0) // + CGFloat(self.items.count - 1)
-            } else {
-                self.menuHeight = self.MenuConstants.MenuDefaultHeight
+            self.messageBubble = messageBubble
+            if let window = messageBubble?.window {
+                self.customView = window
+                self.mainViewRect = window.bounds
             }
+            self.viewTargeted = viewTargeted
+            self.menuHeight = self.requiredMenuHeight
             let targetImage = self.getRenderedImage()
             self.addBlurEffectView()
             self.addMenuView()
             self.addTargetedImageView(image: targetImage)
-            self.openAllViews()
+            self.openAllViews(animated: animated)
         }
     }
     
@@ -273,11 +280,7 @@ open class ContextMenu: NSObject {
                 return
             }
             guard self.customView.subviews.contains(self.targetedImageView) else {return}
-            if !self.items.isEmpty {
-                self.menuHeight = (CGFloat(self.items.count) * self.MenuConstants.ItemDefaultHeight) + (self.headerView?.frame.height ?? 0) + (self.footerView?.frame.height ?? 0) // + CGFloat(self.items.count - 1)
-            } else {
-                self.menuHeight = self.MenuConstants.MenuDefaultHeight
-            }
+            self.menuHeight = self.requiredMenuHeight
             self.viewTargeted.alpha = 0
             self.addMenuView()
             self.updateTargetedImageViewPosition(animated: animated)
@@ -700,7 +703,54 @@ open class ContextMenu: NSObject {
         mY = max(topMarginSpace, tvY - MenuConstants.MenuMarginSpace - mH)
     }
     
+    // Keep the entire cell snapshot (including avatar) but anchor actions to
+    // the actual message, which can occupy a small part of a wide iPad row.
+    private func layoutMessageMenu(_ bubble: UIView) {
+        mainViewRect = customView.bounds
+        let safe = mainViewRect.inset(by: customView.safeAreaInsets).insetBy(dx: 8, dy: 8)
+        let row = viewTargeted.convert(viewTargeted.bounds, to: customView)
+        var anchor = bubble.convert(bubble.bounds, to: customView)
+        let gap: CGFloat = 8
+        // A pressed row may extend past the viewport. Bring its snapshot into
+        // the safe area before deciding which side has room for the menu.
+        let targetY = max(safe.minY, min(anchor.minY, safe.maxY - anchor.height))
+        tvX = row.minX
+        tvY = row.minY + targetY - anchor.minY
+        anchor.origin.y = targetY
+        tvW = row.width
+        tvH = row.height
+        mW = min(max(MenuConstants.MenuWidth, 278), safe.width)
+        mH = min(menuHeight, max(44, safe.height - 64))
+        let below = safe.maxY - anchor.maxY - gap
+        let above = anchor.minY - safe.minY - gap
+        let right = safe.maxX - anchor.maxX - gap
+        let left = anchor.minX - safe.minX - gap
+        if max(above, below) < mH && max(left, right) >= mW {
+            mX = right >= left ? anchor.maxX + gap : anchor.minX - gap - mW
+            mY = min(max(anchor.minY, safe.minY), safe.maxY - mH)
+        } else {
+            let x = anchor.midX < safe.midX ? anchor.minX : anchor.maxX - mW
+            mX = min(max(x, safe.minX), safe.maxX - mW)
+            if below >= mH || (above < mH && below >= above) {
+                let edge = min(anchor.maxY, safe.maxY - gap - mH)
+                tvY += edge - anchor.maxY
+                mY = edge + gap
+            } else {
+                let edge = max(anchor.minY, safe.minY + gap + mH)
+                tvY += edge - anchor.minY
+                mY = edge - gap - mH
+            }
+        }
+        tableView.isScrollEnabled = menuHeight > mH
+        tableView.frame = CGRect(x: 0, y: 0, width: mW, height: mH)
+        tableView.layoutIfNeeded()
+    }
+
     func updateTargetedImageViewRect() {
+        if let messageBubble, !messageBubble.bounds.isEmpty {
+            layoutMessageMenu(messageBubble)
+            return
+        }
         
         self.mainViewRect = self.customView.frame
         

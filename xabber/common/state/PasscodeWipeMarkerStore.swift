@@ -43,9 +43,7 @@ final class PasscodeWipeMarkerStore {
             return PasscodeWipeMarkerStore(markerURL: directory.appendingPathComponent(markerName), fileManager: fileManager)
         }
         #endif
-        if environment["XCTestConfigurationFilePath"] != nil,
-           environment["XABBER_DISABLE_ACCOUNT_AUTOCONNECT"] == "1",
-           environment["XABBER_ISOLATED_STORAGE"] == "1" {
+        if HostedXCTestIsolationPolicy.isEnabled(environment: environment) {
             let directory = fileManager.temporaryDirectory
                 .appendingPathComponent(
                     "xabber-hosted-xctest-wipe-\(ProcessInfo.processInfo.processIdentifier)",

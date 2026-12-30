@@ -2,6 +2,82 @@ import XCTest
 @testable import xabber
 
 final class ChatMessageLayoutCacheTests: XCTestCase {
+    func testMediaOrderAndDimensionsInvalidateLayoutEvenWithUnchangedReferenceIDs() {
+        var original = makeDatasource(text: "")
+        let size = CGSize(width: 1920, height: 1080)
+        original.images = [ImageAttachment(primary: "p", size: size, mediaIndex: 1)]
+        original.videos = [VideoAttachment(primary: "v", url: nil, size: size, duration: 1,
+                                           downloaded: false, mediaIndex: 0)]
+        var changed = original
+        changed.videos = [VideoAttachment(primary: "v", url: nil, size: size, duration: 1,
+                                          downloaded: false, mediaIndex: 2)]
+        let context = context(width: 390)
+        XCTAssertNotEqual(ChatMessageLayoutKey(message: original, context: context),
+                          ChatMessageLayoutKey(message: changed, context: context))
+        XCTAssertNotEqual(ChatMessageLayoutSignature(original), ChatMessageLayoutSignature(changed))
+
+        changed = original
+        changed.images = [ImageAttachment(primary: "p", size: CGSize(square: 300), mediaIndex: 1)]
+        XCTAssertNotEqual(ChatMessageLayoutSignature(original), ChatMessageLayoutSignature(changed))
+    }
+
+    func testLandscapePairUsesOneCompactMediaBlockRegardlessOfType() {
+        let size = CGSize(width: 1920, height: 1080)
+        let photos = (0..<2).map { ImageAttachment(primary: "p\($0)", size: size) }
+        let clips = (0..<2).map {
+            VideoAttachment(primary: "v\($0)", url: nil, size: size, duration: 10, downloaded: false)
+        }
+        var message = makeDatasource(text: "")
+        message.images = photos
+        let pictures = ChatMessageLayoutCalculator.measure(message, context(width: 376))
+        message.images = [photos[0]]
+        message.videos = [clips[0]]
+        let mixed = ChatMessageLayoutCalculator.measure(message, context(width: 376))
+        message.images = []
+        message.videos = clips
+        let videos = ChatMessageLayoutCalculator.measure(message, context(width: 376))
+
+        XCTAssertEqual(pictures.cellSize, mixed.cellSize)
+        XCTAssertEqual(mixed.cellSize, videos.cellSize)
+        XCTAssertLessThanOrEqual(videos.cellSize.height, 312)
+    }
+
+    func testDirectIncomingBubbleBodyAlignsWithComposerButton() {
+        for width: CGFloat in [320, 390, 768] {
+            let frame = ChatMessageBubbleGeometry.containerFrame(
+                width: width, size: CGSize(width: 90, height: 48),
+                margin: UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4),
+                side: .left, avatarWidth: 0)
+            let body = ChatMessageBubbleGeometry.bodyFrame(in: frame, side: .left)
+            XCTAssertEqual(body.minX, NativeGlassBarStyle.horizontalInset)
+        }
+    }
+
+    func testOutgoingBubbleBodyAlignsWithComposerButton() {
+        for width: CGFloat in [320, 390, 768] {
+            let frame = ChatMessageBubbleGeometry.containerFrame(
+                width: width, size: CGSize(width: 90, height: 48),
+                margin: UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4),
+                side: .right, avatarWidth: 0)
+            let body = ChatMessageBubbleGeometry.bodyFrame(in: frame, side: .right)
+            XCTAssertEqual(width - body.maxX, NativeGlassBarStyle.horizontalInset)
+        }
+    }
+
+    func testGroupAvatarAlignsWithComposerAndLeavesRoomForBubble() {
+        let message = makeDatasource(primary: "group", text: "+", withAvatar: true)
+        let layout = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        let bubble = ChatMessageBubbleGeometry.containerFrame(
+            width: 390, size: layout.messageContainerSize, margin: layout.messageContainerMargin,
+            side: .left, avatarWidth: layout.avatarSize.width)
+        let avatar = ChatMessageBubbleGeometry.avatarFrame(
+            cellSize: layout.cellSize, size: layout.avatarSize, position: layout.avatarPosition, bubble: bubble)
+        XCTAssertEqual(avatar.size, CGSize(square: NativeGlassBarStyle.buttonSize))
+        XCTAssertEqual(avatar.minX, NativeGlassBarStyle.horizontalInset)
+        XCTAssertGreaterThanOrEqual(avatar.minY, 0)
+        XCTAssertEqual(bubble.minX, avatar.maxX)
+    }
+
     @MainActor
     func testViewDidAppearPreservesInstalledSnapshotForTerminalNavigationFrame() throws {
         let width: CGFloat = 390
@@ -431,6 +507,46 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertEqual(ChatMessageLayoutCalculator.measure(message, layoutContext).cellSize, before.cellSize)
     }
 
+    @MainActor
+    func testSingleLineTextHasExtraVerticalPaddingWithoutWrappingTime() {
+        var message = makeDatasource()
+        message.kind = .attributedText(NSAttributedString(
+            string: "Hi", attributes: [.font: UIFont.systemFont(ofSize: 17)]
+        ))
+
+        let layout = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        layout.apply(to: attributes)
+        let cell = TextMessageCell(frame: attributes.frame)
+        cell.layoutLabelView(with: attributes)
+
+        let outerHeight = layout.messageContainerPadding.vertical + layout.messageContainerMargin.vertical
+        XCTAssertEqual(cell.messageLabel.frame.minY, 2)
+        XCTAssertEqual(cell.labelContainer.bounds.maxY - cell.messageLabel.frame.maxY, 4)
+        XCTAssertEqual(cell.messageLabel.frame.minX, 6)
+        XCTAssertEqual(layout.cellSize.height, layout.textInlineViewSize.height + 6 + outerHeight)
+    }
+
+    func testCaptionPaddingDoesNotChangeAuthorOrImageOnlyLayout() {
+        var message = makeDatasource(text: "")
+        let author = NSAttributedString(string: "Romeo", attributes: [.font: UIFont.systemFont(ofSize: 14)])
+        message.withAuthor = true
+        message.attributedAuthor = author
+        message.images = [ImageAttachment(primary: "photo", url: nil, size: CGSize(square: 300))]
+
+        let photo = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        message.kind = .attributedText(NSAttributedString(string: "First\nSecond"))
+        let captioned = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+
+        let outerHeight = photo.messageContainerPadding.vertical + photo.messageContainerMargin.vertical
+        XCTAssertEqual(photo.authorInlineSize.height, ceil(author.size().height) + 2)
+        XCTAssertEqual(photo.messageLabelInsets, UIEdgeInsets(top: 0, left: 6, bottom: 2, right: 6))
+        XCTAssertEqual(photo.cellSize.height, photo.authorInlineSize.height + photo.imagesInlineViewSize.height + outerHeight)
+        XCTAssertEqual(captioned.authorInlineSize, photo.authorInlineSize)
+        XCTAssertEqual(captioned.imagesInlineViewSize, photo.imagesInlineViewSize)
+        XCTAssertEqual(captioned.cellSize.height, photo.cellSize.height + captioned.textInlineViewSize.height + 6)
+    }
+
     func testEmptyHistoricalTextKeepsTimeMarkerInsideMessageContainer() {
         let message = makeDatasource(primary: "empty-historical", text: "")
         let layout = ChatMessageLayoutCalculator.measure(
@@ -455,6 +571,20 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
             ),
             []
         )
+    }
+
+    func testNarrowForwardedMediaLeavesRoomForTimestamp() throws {
+        let forward = MessageAttachment(
+            primary: "quoted", author: "A", jid: "peer@example.com", outgoing: false, textMessage: nil,
+            images: [ImageAttachment(primary: "tall", url: nil, size: CGSize(width: 50, height: 2000))],
+            videos: [], files: [], audios: [],
+            timeMarker: NSAttributedString(string: "Yesterday 12:45 PM"), subforwards: []
+        )
+        let layout = ChatMessageLayoutCalculator.measure(
+            makeDatasource(primary: "narrow", text: "", forwards: [forward]), context(width: 320)
+        )
+        let quoted = try XCTUnwrap(layout.forwardsInlineViewSize.first)
+        XCTAssertGreaterThanOrEqual(quoted.containerSize.width, quoted.timeMarker.width)
     }
 
     func testForwardedAudioUsesInlineAvailableWidthAt320Points() throws {
@@ -601,5 +731,25 @@ private extension MessageKind {
         case .sticker, .call:
             return 1
         }
+    }
+}
+
+extension ChatMessageLayoutCacheTests {
+    @MainActor
+    func testCodeBlockReservesRoomForHeaderAndTimeWithoutWrapping() throws {
+        func layout(_ code: String) -> ChatMessageLayout {
+            var message = makeDatasource()
+            let text = ChatAttributedBodyFormatter.format(body: code, references: [
+                .markup(begin: 0, end: code.utf16.count, styles: [], structure: ["pre": "swift"])
+            ], attributes: [.font: UIFont.systemFont(ofSize: 17)])
+            message.kind = .attributedText(text)
+            return ChatMessageLayoutCalculator.measure(message, context(width: 320))
+        }
+        let short = layout("let x = 1")
+        let long = layout("let x = " + String(repeating: "1", count: 100))
+        XCTAssertEqual(short.textInlineViewSize, long.textInlineViewSize)
+        XCTAssertGreaterThan(short.textInlineViewSize.height, 60)
+        XCTAssertLessThanOrEqual(short.messageContainerSize.width, 320)
+        XCTAssertGreaterThanOrEqual(short.messageContainerSize.height, short.textInlineViewSize.height + short.timeMarkerSize.height)
     }
 }

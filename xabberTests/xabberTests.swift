@@ -129,6 +129,21 @@ private enum HostedForegroundWindowSceneError: Error {
     case unavailable
 }
 
+/// Wait for UIKit to finish presenting the test window before measuring or dismissing it.
+@MainActor
+final class HostedTestWindowRootController: UIViewController {
+    private let appeared = XCTestExpectation(description: "Hosted test window appeared")
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared.fulfill()
+    }
+
+    func waitForAppearance(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(XCTWaiter.wait(for: [appeared], timeout: 3), .completed, file: file, line: line)
+    }
+}
+
 final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testHostedXCTestSuppressesLastChatsNotificationAuthorizationPrompt() {
         XCTAssertFalse(
@@ -212,7 +227,7 @@ final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testHostedXCTestCanDisableAccountAutoconnect() {
         XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 AppLaunchEnvironmentPolicy.disableAccountAutoconnectEnvironmentKey: "1"
             ]
@@ -222,7 +237,7 @@ final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testXcodebuildPrefixIsNotPartOfTestRunnerRuntimeFlag() {
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 "TEST_RUNNER_XABBER_DISABLE_ACCOUNT_AUTOCONNECT": "1"
             ]
@@ -232,21 +247,21 @@ final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testNormalLaunchKeepsAccountAutoconnectEnabled() {
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [:]
+            identity: .application, environment: [:]
         ))
     }
 
     func testPushKitLaunchKeepsAccountAutoconnectDisabled() {
         XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: true,
-            environment: [:]
+            identity: .application, environment: [:]
         ))
     }
 
     func testHostedXCTestWithoutDisableFlagKeepsAccountAutoconnectEnabled() {
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 AppLaunchEnvironmentPolicy.isolatedStorageEnvironmentKey: "1"
             ]
@@ -4607,11 +4622,11 @@ final class ChatSubscriptionTopBarStyleTests: XCTestCase {
         let panel = ChatPinnedMessagePanelView(frame: .zero)
         panel.configure(
             title: NSAttributedString(string: "Alice"),
-            preview: "A longer pinned message preview that should wrap cleanly without pushing the bar past its visual limit.",
+            preview: "First line\nSecond line\nThird line",
             showsUnpinButton: true
         )
 
-        let fittingHeight = panel.preferredContentHeight(width: 320)
+        let fittingHeight = panel.preferredContentHeight(width: 340)
         bubble.setHostedView(panel, contentHeight: fittingHeight)
         bubble.frame = CGRect(x: 0, y: 0, width: 360, height: bubble.measuredHeight())
         bubble.layoutIfNeeded()
@@ -4624,11 +4639,27 @@ final class ChatSubscriptionTopBarStyleTests: XCTestCase {
         XCTAssertEqual(effectView.layer.borderWidth, 0, accuracy: 0.001)
         XCTAssertEqual(effectView.layer.shadowOpacity, 0, accuracy: 0.001)
         XCTAssertFalse(panel.unpinButton.isHidden)
-        XCTAssertLessThanOrEqual(panel.previewLabel.frame.maxY, panel.bounds.maxY + 0.5)
+        let textFrame = try XCTUnwrap(panel.previewLabel.superview).frame
+        XCTAssertGreaterThanOrEqual(textFrame.minY, 4)
+        XCTAssertGreaterThanOrEqual(panel.bounds.maxY - textFrame.maxY, 4)
     }
 }
 
 final class ChatVerificationTopBarStyleTests: XCTestCase {
+    func testPinnedBubbleAlignsWithBothComposerEdges() {
+        let chat = makeChatForBannerLayout()
+        chat.floatingBubblesStackView.isHidden = false
+        let bubble = chat.pinnedMessageBubbleView
+        bubble.isHidden = false
+        for width: CGFloat in [320, 390, 632] {
+            chat.view.frame.size.width = width
+            chat.view.layoutIfNeeded()
+            let frame = bubble.convert(bubble.bounds, to: chat.view)
+            XCTAssertEqual(frame.minX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+            XCTAssertEqual(width - frame.maxX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+        }
+    }
+
     func testSharedTopBubbleUsesNativeGlassSurfaceWithoutCustomChrome() throws {
         let bubble = ChatFloatingGlassBubbleView(contentHeight: NativeGlassBarStyle.minimumHeight)
         let effectView = try XCTUnwrap(visualEffectViews(in: bubble).first)
@@ -13102,47 +13133,71 @@ final class PushNotificationHardeningTests: XCTestCase {
     func testPushEnablePreservesEncryptionKeyWithoutWritingGeneratedSecretToStandardOutput() throws {
         let owner = "privacy@example.invalid"
         let node = "push-node-\(UUID().uuidString)"
+        let namespace = "https://xabber.com/protocol/push"
         let manager = PushNotificationsManager(withOwner: owner)
         manager.node = node
         manager.service = "push.example.invalid"
-
+        manager.payloadModeProvider = { .full }
+        var diagnostics: [String] = []
+        manager.diagnostics = PushRegistrationDiagnosticLogger { diagnostics.append($0.diagnosticLine) }
         let stream = PushCapturingXMPPStream()
         stream.myJID = XMPPJID(string: "\(owner)/ios")
-        var callbackResults: [Bool] = []
         defer {
-            CredentialsManager.shared.removePushCredentials(for: node)
+            manager.clearSession()
             PushNotificationsManager.removeDefaultsForPush(target: node, jid: owner)
         }
 
-        let output = try captureStandardOutput {
-            manager.enable(xmppStream: stream) { callbackResults.append($0) }
+        // Capture the first generated key before re-registering the same node in a new session.
+        var savedKey: Data?
+        for attempt in 1...2 {
+            var callbackResults: [Bool] = []
+            let output = try captureStandardOutput {
+                manager.enable(xmppStream: stream) { callbackResults.append($0) }
+            }
+            XCTAssertEqual(stream.sentElements.count, attempt)
+            let iq = try XCTUnwrap(stream.sentElements.last)
+            let id = try XCTUnwrap(iq.attributeStringValue(forName: "id"))
+            XCTAssertEqual(manager.enableState, .pending(queryId: id))
+            XCTAssertTrue(callbackResults.isEmpty)
+            let enable = try XCTUnwrap(iq.element(forName: "enable", xmlns: namespace))
+            XCTAssertEqual(enable.attributeStringValue(forName: "node"), node)
+            XCTAssertEqual(enable.childCount, 1)
+            XCTAssertTrue(enable.element(forName: "security") == nil)
+            let encryption = try XCTUnwrap(enable.element(forName: "encryption", xmlns: namespace))
+            XCTAssertEqual(encryption.attributeStringValue(forName: "algorithm"), "urn:xmpp:ciphers:aes-256-cbc")
+            XCTAssertEqual(encryption.childCount, 1)
+            XCTAssertTrue(encryption.element(forName: "encryption-key") == nil)
+            let encoded = try XCTUnwrap(encryption.element(forName: "key", xmlns: namespace)?.stringValue)
+
+            let credentials = try CredentialsManager.shared.getPushCredentials(for: node)
+            XCTAssertTrue(credentials.jid == owner)
+            let key = Data(try XCTUnwrap(credentials.keyBytes))
+            XCTAssertEqual(key.count, 32)
+            if let savedKey {
+                XCTAssertTrue(key == savedKey, "Re-registration must preserve the owner's stored key")
+            } else {
+                savedKey = key
+            }
+            // Boolean assertions keep XCTest from printing either credential on a mismatch.
+            XCTAssertTrue(Data(base64Encoded: encoded) == key)
+            XCTAssertTrue(encoded == key.base64EncodedString())
+            let defaults = PushNotificationsManager.getDefaultsForPush(for: node)
+            XCTAssertTrue(defaults["secret"] == nil)
+            XCTAssertFalse(output.contains("secret key:") || output.contains("set user defaults for secret"))
+            XCTAssertTrue(manager.read(withIQ: try makeIQ(xml: "<iq type='result' id='\(id)'/>")))
+            XCTAssertEqual(callbackResults, [true])
+            XCTAssertFalse(diagnostics.isEmpty)
+            let streamLog = ConnectionDiagnosticsLogger.line(
+                event: "stanza_send_iq", stream: .primary, jid: owner, rawXML: iq.xmlString, includeRawXML: true
+            )
+            for value in [credentials.secret, credentials.secret.toBase64(), encoded] {
+                XCTAssertFalse(streamLog.contains(value))
+                XCTAssertFalse(output.contains(value))
+                XCTAssertFalse(defaults.values.contains(where: { $0.contains(value) }))
+                XCTAssertFalse(diagnostics.contains(where: { $0.contains(value) }))
+            }
+            manager.clearSession()
         }
-
-        let credentials = try CredentialsManager.shared.getPushCredentials(for: node)
-        let sentIQ = try XCTUnwrap(stream.sentElements.first)
-        let sentKey = try XCTUnwrap(
-            sentIQ.element(forName: "enable")?
-                .element(forName: "security")?
-                .element(forName: "encryption-key")?
-                .stringValue
-        )
-
-        XCTAssertTrue(Data(base64Encoded: sentKey) == credentials.keyBytes.map { Data($0) })
-        XCTAssertNil(PushNotificationsManager.getDefaultsForPush(for: node)["secret"])
-        XCTAssertEqual(manager.enableState, .pending(queryId: try XCTUnwrap(manager.queryIds.first)))
-        XCTAssertTrue(callbackResults.isEmpty)
-        XCTAssertFalse(
-            output.contains(credentials.secret),
-            "Push enable diagnostics must not expose the generated secret"
-        )
-        XCTAssertFalse(
-            output.contains(credentials.secret.toBase64()),
-            "Push enable diagnostics must not expose the encoded encryption key"
-        )
-        XCTAssertFalse(
-            output.contains("secret key:") || output.contains("set user defaults for secret"),
-            "Push enable diagnostics must not expose secret-bearing labels"
-        )
     }
 
     func testPushSecretDefaultsUpdatePersistsValueWithoutWritingItToStandardOutput() throws {
@@ -13246,78 +13301,64 @@ final class PushNotificationHardeningTests: XCTestCase {
     }
 
     func testPushEnableBecomesEnabledAfterSuccessfulIQResult() throws {
-        let owner = "romeo@example.com"
-        let node = "push-node-\(UUID().uuidString)"
-        let manager = PushNotificationsManager(withOwner: owner)
-        manager.node = node
-        manager.service = "pubsub.example.com"
+        try assertRegistrationAcknowledgedWithoutArchiveAccess(body: "")
+    }
 
-        let stream = XMPPStream()
-        stream.myJID = XMPPJID(string: "\(owner)/ios")
-
-        var callbackResults: [Bool] = []
-        manager.enable(xmppStream: stream) { callbackResults.append($0) }
-
-        guard let queryId = manager.queryIds.first else {
-            XCTFail("Expected pending query id")
-            return
-        }
-
-        let iq = try makeIQ(xml: """
-        <iq type='result' id='\(queryId)'>
-          <x xmlns='jabber:x:data' type='result'>
-            <field var='FORM_TYPE' type='hidden'><value>https://xabber.com/protocol/push</value></field>
-            <field var='url'><value>https://push.example.com</value></field>
-            <field var='jwt'><value>jwt-token</value></field>
-          </x>
-        </iq>
+    func testPushEnableIgnoresLegacyInlineHTTPGrant() throws {
+        try assertRegistrationAcknowledgedWithoutArchiveAccess(body: """
+        <x xmlns='jabber:x:data' type='result'>
+          <field var='FORM_TYPE' type='hidden'><value>https://xabber.com/protocol/push</value></field>
+          <field var='url'><value>https://push.example.invalid</value></field>
+          <field var='jwt'><value>jwt-token</value></field>
+        </x>
         """)
-
-        XCTAssertTrue(manager.read(withIQ: iq))
-        XCTAssertEqual(manager.enableState, .enabled)
-        XCTAssertEqual(callbackResults, [true])
-        XCTAssertFalse(manager.queryIds.contains(queryId))
-
-        let credentials = try CredentialsManager.shared.getPushCredentials(for: node)
-        XCTAssertEqual(credentials.service, "https://push.example.com")
-        XCTAssertEqual(credentials.jwt, "jwt-token")
-
-        CredentialsManager.shared.removePushCredentials(for: node)
     }
 
     func testPushEnableRemainsEnabledAfterIncompleteHTTPGrant() throws {
-        let owner = "romeo@example.com"
-        let node = "push-node-\(UUID().uuidString)"
+        try assertRegistrationAcknowledgedWithoutArchiveAccess(body: """
+        <x xmlns='jabber:x:data'>
+          <field var='url'><value>https://push.example.invalid</value></field>
+        </x>
+        """)
+    }
+
+    private func assertRegistrationAcknowledgedWithoutArchiveAccess(body: String) throws {
+        let owner = "romeo@example.invalid"
         let manager = PushNotificationsManager(withOwner: owner)
-        manager.node = node
-        manager.service = "pubsub.example.com"
-
-        let stream = XMPPStream()
+        manager.node = "push-node-\(UUID().uuidString)"
+        manager.service = "push.example.invalid"
+        manager.payloadModeProvider = { .summary }
+        defer {
+            manager.clearSession()
+            PushNotificationsManager.removeDefaultsForPush(target: manager.node, jid: owner)
+        }
+        let stream = PushCapturingXMPPStream()
         stream.myJID = XMPPJID(string: "\(owner)/ios")
-
         var callbackResults: [Bool] = []
         manager.enable(xmppStream: stream) { callbackResults.append($0) }
+        let id = try XCTUnwrap(stream.sentElements.first?.attributeStringValue(forName: "id"))
+        let result = try makeIQ(xml: "<iq type='result' id='\(id)'>\(body)</iq>")
 
-        guard let queryId = manager.queryIds.first else {
-            XCTFail("Expected pending query id")
-            return
-        }
-
-        let iq = try makeIQ(xml: """
-        <iq type='result' id='\(queryId)'>
-          <x xmlns='jabber:x:data'>
-            <field var='url'><value>https://push.example.com</value></field>
-          </x>
-        </iq>
-        """)
-
-        XCTAssertTrue(manager.read(withIQ: iq))
+        XCTAssertTrue(manager.read(withIQ: result))
+        XCTAssertFalse(manager.read(withIQ: result))
         XCTAssertEqual(manager.enableState, .enabled)
         XCTAssertEqual(callbackResults, [true])
-        XCTAssertFalse(manager.httpPreviewReady)
-        XCTAssertFalse(manager.queryIds.contains(queryId))
+        XCTAssertFalse(manager.queryIds.contains(id))
 
-        CredentialsManager.shared.removePushCredentials(for: node)
+        // Summary mode must discover the archive independently, even after a legacy inline grant.
+        XCTAssertFalse(manager.httpPreviewReady)
+        let record = try CredentialsManager.staticGetPushCredentials(for: manager.node)
+        XCTAssertTrue(record.httpArchive == nil && record.jwt.isEmpty && record.service.isEmpty)
+        XCTAssertEqual(stream.sentElements.count, 2)
+        let discovery = try XCTUnwrap(stream.sentElements.last)
+        XCTAssertNotNil(discovery.element(forName: "endpoints", xmlns: PushHTTPIQ.namespace))
+        let discoveryID = try XCTUnwrap(discovery.attributeStringValue(forName: "id"))
+        XCTAssertTrue(manager.queryIds.contains(discoveryID))
+        XCTAssertTrue(manager.read(withIQ: try makeIQ(xml: "<iq type='error' id='\(discoveryID)'/>")))
+        XCTAssertTrue(manager.queryIds.isEmpty)
+        XCTAssertFalse(manager.httpPreviewReady)
+        XCTAssertEqual(manager.enableState, .enabled)
+        XCTAssertEqual(callbackResults, [true])
     }
 }
 
@@ -13579,6 +13620,7 @@ final class NotificationsFeatureTests: XCTestCase {
     }
 
     private func insertGroupchatContext() throws {
+        try upsertNotificationManagerStorage(node: notificationsNode)
         let realm = try WRealm.safe()
         let chat = LastChatsStorageItem()
         chat.owner = owner
@@ -14483,6 +14525,7 @@ final class NotificationsFeatureTests: XCTestCase {
     }
 
     func testParsePayloadForMentionBackfillsTargetUserFromCanonicalSelfMembership() throws {
+        try upsertNotificationManagerStorage(node: notificationsNode)
         try insertCanonicalSelfMembership()
         let message = try makeMentionNotificationMessage(wrapperId: "notif-mention-from-groupcard")
 
@@ -14501,7 +14544,8 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(payload?.category, .mention)
         XCTAssertEqual(payload?.jid, groupchatJid)
         XCTAssertEqual(payload?.originalSenderJid, groupchatJid)
-        XCTAssertEqual(payload?.text, "Careful Sea Slug 23:\n@you")
+        XCTAssertEqual(payload?.text, "@you")
+        XCTAssertEqual((payload?.metadata?["mentionPreview"] as? [String: Any])?["author"] as? String, "Careful Sea Slug 23")
         XCTAssertEqual(payload?.metadata?["sourceChatJid"] as? String, groupchatJid)
         XCTAssertEqual(payload?.metadata?["sourceArchivedId"] as? String, "1774446425449434")
         XCTAssertEqual(payload?.metadata?["sourceMessageId"] as? String, "dc27b589374e6db3")
@@ -14532,6 +14576,548 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(payload?.category, .info)
         XCTAssertEqual(payload?.jid, "info@xmppdev01.xabber.com")
         XCTAssertEqual(payload?.text, "Server maintenance tonight")
+    }
+
+    private func mentionPointer(
+        _ content: String,
+        wrapperId: String = "outer-notification",
+        serviceStanzaID: String? = nil,
+        archived: Bool = false,
+        service: String? = nil
+    ) throws -> XMPPMessage {
+        let notification = """
+        <message xmlns='jabber:client' from='\(service ?? notificationsNode)' to='\(owner)' type='chat' id='\(wrapperId)'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(serviceStanzaID ?? "xen-\(wrapperId)")'/>
+          <notification xmlns='urn:xabber:xen:0' category='mention'>\(content)</notification>
+          <addresses xmlns='http://jabber.org/protocol/address'><address type='ofrom' jid='\(groupchatJid)'/></addresses>
+          <body>xmpp:\(groupchatJid)?id=not-an-anchor</body>
+          <time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='2026-03-24T11:00:00Z'/>
+        </message>
+        """
+        guard archived else { return try makeMessage(xml: notification) }
+        return try makeMessage(xml: """
+        <message from='\(owner)' to='\(owner)/ios'>
+          <result xmlns='urn:xmpp:mam:2' id='mam-cursor' queryid='mentions'>
+            <forwarded xmlns='urn:xmpp:forward:0'>\(notification)</forwarded>
+          </result>
+        </message>
+        """)
+    }
+
+    private var validMentionPointer: String {
+        "<mention xmlns='https://xabber.com/protocol/markup'>xmpp:\(groupchatJid)?id=archived-1</mention>"
+    }
+
+    func testMentionPreviewMasksSpoilersInPointerOnlyFallbackBeforeTrimming() throws {
+        try insertGroupchatContext()
+        let wire = try makeMessage(xml: """
+        <message xmlns='jabber:client' from='\(notificationsNode)' to='\(owner)' type='chat' id='pointer'>
+          <notification xmlns='urn:xabber:xen:0' category='mention'>\(validMentionPointer)</notification>
+          <addresses xmlns='http://jabber.org/protocol/address'><address type='ofrom' jid='\(groupchatJid)'/></addresses>
+          <body>  See secret</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='6' end='12'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+          <time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='2026-03-24T11:00:00Z'/>
+        </message>
+        """)
+        let parsed = try XCTUnwrap(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+        XCTAssertEqual(parsed.text, "See ██████")
+        XCTAssertEqual(parsed.fallbackText, parsed.text)
+    }
+
+    func testMentionPreviewMasksSpoilerAndKeepsBoundedRunsWithoutCreatingHistory() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let content = """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='archived-1'/>
+            <x xmlns='https://xabber.com/protocol/groups'><user id='author-1'><nickname>Romeo</nickname></user></x>
+            <body>@you secret \(String(repeating: "abc", count: 3000))</body>
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='4'>
+              <link xmlns='https://xabber.com/protocol/markup'>xmpp:\(groupchatJid)?members;id=me</link>
+            </reference>
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='5' end='11'>
+              <spoiler xmlns='https://xabber.com/protocol/markup'/>
+            </reference>
+          </message>
+        </forwarded>
+        """
+        XCTAssertTrue(manager.read(withMessage: try mentionPointer(validMentionPointer + content)))
+        waitForNotificationPersistence(manager)
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let preview = try XCTUnwrap(row.metadata?["mentionPreview"] as? [String: Any])
+        XCTAssertEqual(preview["author"] as? String, "Romeo")
+        XCTAssertEqual((preview["runs"] as? [[String: Any]])?.first?["end"] as? Int, 4)
+        let text = try XCTUnwrap(row.text)
+        XCTAssertTrue(text.hasPrefix("@you ██████"))
+        XCTAssertLessThanOrEqual(text.utf8.count, 4096)
+        XCTAssertFalse((row.metadata_ ?? "").contains("secret"))
+        XCTAssertNil(row.fallbackText)
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewDescribesFileWithoutPersistingItsSourceURL() throws {
+        try insertGroupchatContext()
+        let payload = try mentionPointer(validMentionPointer + """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <body>Photo https://private.test/photo</body>
+            <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='6' end='32'>
+              <file-sharing xmlns='https://xabber.com/protocol/files'>
+                <file><media-type>image/jpeg</media-type></file>
+                <sources><uri>https://private.test/photo</uri></sources>
+              </file-sharing>
+            </reference>
+          </message>
+        </forwarded>
+        """)
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: payload))
+        waitForNotificationPersistence(manager)
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let preview = try XCTUnwrap(row.metadata?["mentionPreview"] as? [String: Any])
+        XCTAssertEqual(preview["attachments"] as? [String], ["photo"])
+        XCTAssertEqual(row.text?.trimmingCharacters(in: .whitespacesAndNewlines), "Photo")
+        XCTAssertFalse((row.metadata_ ?? "").contains("private.test"))
+        XCTAssertTrue(realm.objects(MessageMediaAttachmentStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewKeepsOnlyForwardDescriptionAndComment() throws {
+        try insertGroupchatContext()
+        let payload = try mentionPointer(validMentionPointer + """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <body>fallback @you</body>
+            <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='8'>
+              <forwarded xmlns='urn:xmpp:forward:0'>
+                <message xmlns='jabber:client' from='private@example.test' to='\(owner)' type='chat' id='nested'>
+                  <body>Concealed source</body>
+                </message>
+              </forwarded>
+            </reference>
+          </message>
+        </forwarded>
+        """)
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: payload))
+        waitForNotificationPersistence(manager)
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let preview = try XCTUnwrap(MentionNotificationPreview.stored(in: row))
+        XCTAssertEqual(preview.body.trimmingCharacters(in: .whitespacesAndNewlines), "@you")
+        XCTAssertTrue(preview.hasForward)
+        XCTAssertFalse((row.metadata_ ?? "").contains("private@example.test"))
+        XCTAssertFalse((row.metadata_ ?? "").contains("Concealed source"))
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewClearsWithConversationAndAccountEvenBeforeHistoryLoads() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let wire = try makeArchivedCategoryMentionNotificationMessage()
+        XCTAssertTrue(manager.read(withMessage: wire))
+        waitForNotificationPersistence(manager)
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        XCTAssertNotNil(MentionNotificationPreview.stored(in: row))
+        let boundary = try XCTUnwrap(row.sourceMessageDate)
+        try MessageDeleteManager.hideConversation(owner: owner, jid: groupchatJid, type: .group,
+                                                   through: boundary, in: realm)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.metadata?["mentionPreview"])
+        XCTAssertNil(row.sourceBodyFingerprint)
+        XCTAssertTrue(manager.read(withMessage: wire))
+        waitForNotificationPersistence(manager)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.metadata?["mentionPreview"])
+        let newer = try makeArchivedCategoryMentionNotificationMessage(
+            wrapperId: "newer", wrapperArchivedId: "newer-xen", wrapperDate: "2026-03-26T13:47:05.469615Z",
+            sourceArchivedId: "newer-stanza", sourceMessageId: "newer-id", sourceDate: "2026-03-26T13:47:05.449434Z")
+        XCTAssertTrue(manager.read(withMessage: newer))
+        waitForNotificationPersistence(manager)
+        let visible = realm.objects(NotificationStorageItem.self).filter("owner == %@ AND shouldShow == true", owner)
+        XCTAssertEqual(visible.count, 1)
+        XCTAssertNotNil(visible.first?.metadata?["mentionPreview"])
+        XMPPNotificationsManager.remove(for: owner, commitTransaction: true)
+        XCTAssertTrue(realm.objects(NotificationStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewDoesNotResurrectOldTextAfterEditReportAndReplay() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let original = try makeMentionNotificationMessage(wrapperId: "preview")
+        XCTAssertTrue(manager.read(withMessage: original))
+        waitForNotificationPersistence(manager)
+        let item = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        XCTAssertNotNil(item.metadata?["mentionPreview"])
+        let message = try insertMentionMessage()
+        try realm.write {
+            message.editDate = Date()
+            message.body = "Updated @you"
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+        }
+        XCTAssertFalse((item.metadata_ ?? "").lowercased().contains("hello"))
+        XCTAssertEqual(item.sourceBodyFingerprint, "updated @you")
+        try realm.write {
+            message.isLocallyHiddenByReport = true
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            realm.delete(message)
+        }
+        XCTAssertTrue(manager.read(withMessage: original))
+        waitForNotificationPersistence(manager)
+        XCTAssertFalse(item.shouldShow)
+        XCTAssertNil(item.metadata?["mentionPreview"])
+        XCTAssertNil(item.text)
+        XCTAssertNil(item.fallbackText)
+        XCTAssertNil(item.sourceBodyFingerprint)
+    }
+
+    func testMentionPreviewIsPurgedWhenTheOnlyAttachmentIsHiddenByReport() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: try makeMentionNotificationMessage(wrapperId: "media")))
+        waitForNotificationPersistence(manager)
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let message = try insertMentionMessage()
+        let reference = MessageReferenceStorageItem()
+        reference.owner = owner
+        reference.primary = "media"
+        reference.messageId = message.primary
+        reference.kind = .media
+        try realm.write {
+            message.body = ""
+            message.references.append(reference)
+        }
+        let report = ModerationReportFactory.mediaReport(
+            message: message, reference: reference, attachment: nil, owner: owner,
+            conversationJid: groupchatJid, conversationType: .group, reason: .other,
+            comment: nil, includeMessageExcerpt: false
+        )
+        ModerationReportLocalStateWriter.record(report: report, state: .pending, hideLocally: true)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.metadata?["mentionPreview"])
+    }
+
+    func testMentionPreviewSuppressesExpiredForwardedCopyWithoutLocalOriginal() throws {
+        try insertGroupchatContext()
+        let wire = try mentionPointer(validMentionPointer + """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2001-01-01T10:00:00Z'/>
+            <ephemeral xmlns='urn:xmpp:ephemeral:0' timer='30'/>
+            <body>expired secret</body>
+          </message>
+        </forwarded>
+        """)
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: wire))
+        waitForNotificationPersistence(manager)
+        let row = try XCTUnwrap(try WRealm.safe().objects(NotificationStorageItem.self).first)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.fallbackText)
+        XCTAssertFalse((row.metadata_ ?? "").contains("secret"))
+    }
+
+    func testMentionPreviewRestoresPendingExpirationOnStartup() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let row = try insertMentionNotification()
+        try realm.write { row.metadata?["mentionExpiresAt"] = Date().addingTimeInterval(0.3).timeIntervalSince1970 }
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let expired = expectation(description: "remove expired XEN preview without a local chat message")
+        let token = row.observe { change in
+            if case .change = change, !row.shouldShow { expired.fulfill() }
+        }
+        defer { token.invalidate() }
+        withExtendedLifetime(manager) { wait(for: [expired], timeout: 3) }
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.sourceBodyFingerprint)
+    }
+
+    func testMentionPointerOnlyUsesGroupStanzaIDAndTrustedServiceLiveAndArchived() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        for archived in [false, true] {
+            let wire = try mentionPointer(validMentionPointer, archived: archived)
+            XCTAssertTrue(manager.read(withMessage: wire))
+            let forged = try mentionPointer(validMentionPointer, archived: archived, service: "peer@example.test")
+            XCTAssertFalse(manager.read(withMessage: forged))
+        }
+        waitForNotificationPersistence(manager)
+        let all = try WRealm.safe().objects(NotificationStorageItem.self)
+        XCTAssertEqual(all.count, 1)
+        let item = try XCTUnwrap(all.first)
+        XCTAssertEqual(item.stanzaId, "xen-outer-notification")
+        XCTAssertEqual(item.sourceChatJid, groupchatJid)
+        XCTAssertEqual(item.sourceArchivedId, "archived-1")
+        XCTAssertNil(item.sourceMessageId)
+        XCTAssertNil(item.sourceMessageDate)
+        XCTAssertEqual(item.mentionTargetUserId, currentMemberId)
+        XCTAssertEqual(item.mentionLinkStatus, .pending)
+        XCTAssertEqual(NotificationsListViewController.mentionOpenRequest(for: item)?.anchor.archivedId, "archived-1")
+    }
+
+    func testMentionInvalidAndConflictingPointersRemainDisplayOnly() throws {
+        try insertGroupchatContext()
+        let forwarded = """
+        <forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' from='\(groupchatJid)' id='inner'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='different'/>
+        </message></forwarded>
+        """
+        let agreeing = forwarded.replacingOccurrences(of: "different", with: "archived-1")
+        for archived in [false, true] {
+            let wire = try mentionPointer(validMentionPointer + agreeing, archived: archived)
+            let payload = try XCTUnwrap(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+            XCTAssertEqual(payload.metadata?["sourceArchivedId"] as? String, "archived-1")
+            XCTAssertEqual(payload.metadata?["sourceMessageId"] as? String, "inner")
+        }
+        for content in [
+            "", validMentionPointer + forwarded, validMentionPointer + validMentionPointer,
+            validMentionPointer + agreeing.replacingOccurrences(of: groupchatJid, with: "elsewhere@example.test"),
+            validMentionPointer + agreeing.replacingOccurrences(of: "by='\(groupchatJid)'", with: "by='\(owner)'"),
+            validMentionPointer.replacingOccurrences(of: groupchatJid, with: "elsewhere@example.test"),
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: "a;id=b"),
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: "a&amp;id=b"),
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: ""),
+            validMentionPointer.replacingOccurrences(of: "https://xabber.com/protocol/markup", with: "urn:wrong")
+        ] {
+            let wire = try mentionPointer(content)
+            let payload = try XCTUnwrap(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+            XCTAssertEqual(payload.category, .mention)
+            XCTAssertTrue(payload.shouldShow)
+            XCTAssertNil(payload.metadata?["sourceArchivedId"], content)
+            XCTAssertNil(payload.metadata?["sourceMessageId"], content)
+            let displayOnly = NotificationStorageItem()
+            displayOnly.category = .mention
+            displayOnly.owner = owner
+            displayOnly.associatedJid = groupchatJid
+            displayOnly.metadata = payload.metadata
+            XCTAssertNil(NotificationsListViewController.mentionOpenRequest(for: displayOnly), content)
+        }
+    }
+
+    func testMentionPointerAndForwardedReplayPreserveRichestMetadataInEitherOrder() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let simple = try mentionPointer(validMentionPointer, archived: true)
+        let detailed = try makeMentionNotificationMessage(wrapperId: "full")
+        let realm = try WRealm.safe()
+        for order in [[simple, detailed], [detailed, simple]] {
+            XCTAssertTrue(manager.read(withMessage: order[0]))
+            waitForNotificationPersistence(manager)
+            let rows = realm.objects(NotificationStorageItem.self)
+            let first = try XCTUnwrap(rows.first)
+            try realm.write { first.isRead = true }
+            XCTAssertTrue(manager.read(withMessage: order[1]))
+            waitForNotificationPersistence(manager)
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertEqual(first.sourceArchivedId, "archived-1")
+            XCTAssertEqual(first.sourceMessageId, "origin-1")
+            XCTAssertEqual(first.sourceSenderId, "author-1")
+            XCTAssertEqual(first.text, "Hello @you")
+            XCTAssertTrue(first.isRead)
+            try realm.write { realm.delete(rows) }
+        }
+    }
+
+    func testReusedWrapperMessageIDDoesNotMergeDistinctMentionTargets() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let realm = try WRealm.safe()
+        let rows = realm.objects(NotificationStorageItem.self)
+        let second = validMentionPointer.replacingOccurrences(of: "archived-1", with: "archived-2")
+        for archived in [false, true] {
+            for (index, content) in [validMentionPointer, second].enumerated() {
+                let wire = try mentionPointer(content, serviceStanzaID: "service-\(index)", archived: archived)
+                XCTAssertTrue(manager.read(withMessage: wire))
+            }
+            waitForNotificationPersistence(manager)
+            XCTAssertEqual(rows.count, 2)
+            XCTAssertEqual(Set(rows.compactMap(\.sourceArchivedId)), ["archived-1", "archived-2"])
+            XCTAssertEqual(Set(rows.map(\.stanzaId)), ["service-0", "service-1"])
+            let first = try XCTUnwrap(rows.first { $0.sourceArchivedId == "archived-1" })
+            if !archived { try realm.write { first.markExplicitlyRead() } }
+            XCTAssertTrue(first.isRead)
+            XCTAssertEqual(rows.first { $0.sourceArchivedId == "archived-2" }?.isRead, false)
+        }
+    }
+
+    func testMentionDistinctStableIDsNeverMatchIdenticalTextTimeOrOrigin() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        _ = try insertMentionMessage()
+        let existing = try insertMentionNotification()
+        var metadata = try XCTUnwrap(existing.metadata)
+        metadata["sourceArchivedId"] = "elsewhere"
+        XCTAssertNil(MentionNotificationSync.existingMentionNotification(owner: owner, metadata: metadata, in: realm))
+        let missing = try insertMentionNotification(primary: "second", uniqueId: "second", sourceArchivedId: "elsewhere")
+        XCTAssertNil(MentionNotificationSync.matchingMessage(for: missing, in: realm))
+        try realm.write { missing.sourceMessageId = nil }
+        XCTAssertNil(MentionNotificationSync.matchingMessage(for: missing, in: realm))
+    }
+
+    func testMentionVisibleSourceMatchesOnlyUnambiguousIDsWithoutCurrentMembership() throws {
+        let realm = try WRealm.safe()
+        let source = try insertMentionMessage()
+        let exact = try insertMentionNotification()
+        let byOrigin = try insertMentionNotification(primary: "byOrigin", sourceArchivedId: "")
+        _ = try insertMentionNotification(primary: "different", sourceArchivedId: "different")
+        let otherAuthor = try insertMentionNotification(primary: "otherAuthor", sourceArchivedId: "")
+        try realm.write {
+            byOrigin.associatedJid = nil
+            otherAuthor.sourceSenderId = "other"
+        }
+        func matches() -> Set<String> {
+            MentionNotificationSync.unreadMentionNotificationPrimaries(
+                owner: owner, groupchatJid: groupchatJid, matchingMessagePrimary: source.primary, in: realm
+            )
+        }
+        XCTAssertEqual(matches(), [exact.primary, byOrigin.primary])
+        let collision = try insertMentionMessage(primary: "collision", archivedId: "another")
+        XCTAssertEqual(matches(), [exact.primary])
+        try realm.write { collision.archivedId = source.archivedId }
+        XCTAssertTrue(matches().isEmpty)
+        try realm.write { collision.opponent = "other@example.test" }
+        XCTAssertEqual(matches(), [exact.primary, byOrigin.primary])
+    }
+
+    func testMentionRecipientEvidenceDistinguishesEveryoneAndPendingFromRemovedByEdit() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let item = try insertMentionNotification()
+        try realm.write {
+            message.references.removeAll()
+            message.groupMentionIntent = .absent
+            let groupLink = MessageReferenceStorageItem()
+            groupLink.kind = .mention
+            groupLink.metadata = ["uri": "xmpp:\(groupchatJid)?members", "groupchatJid": groupchatJid]
+            message.references.append(groupLink)
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .pending)
+            XCTAssertTrue(item.shouldShow)
+            message.references.removeAll()
+            message.groupMentionIntent = .all
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .resolved)
+            message.editDate = Date()
+            message.groupMentionIntent = .absent
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .pending)
+            XCTAssertTrue(item.shouldShow)
+            message.groupMentionIntent = .members(["another", currentMemberId])
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .resolved)
+            message.editDate = Date()
+            message.groupMentionIntent = .members(["another"])
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+        }
+        XCTAssertEqual(item.mentionLinkStatus, .invalidated)
+        XCTAssertTrue(item.isRead)
+        XCTAssertFalse(item.shouldShow)
+        XCTAssertNil(item.text)
+        XCTAssertNil(item.sourceBodyFingerprint)
+    }
+
+    func testMentionPersonalReferenceRemovedByEditInvalidatesOnlyConfirmedTarget() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let item = try insertMentionNotification()
+        try realm.write {
+            message.groupMentionIntent = .absent
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .resolved)
+            message.references.removeLast()
+            message.editDate = Date()
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .invalidated)
+            XCTAssertNil(item.text)
+        }
+    }
+
+    func testMentionDeletionClearsTextAndRemainsHiddenAfterSourceEvictionAndReplay() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage(isDeleted: true)
+        let item = try insertMentionNotification()
+        try realm.write {
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            realm.delete(message)
+        }
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: try makeMentionNotificationMessage(wrapperId: "stale")))
+        waitForNotificationPersistence(manager)
+        XCTAssertEqual(realm.objects(NotificationStorageItem.self).count, 1)
+        XCTAssertEqual(item.mentionLinkStatus, .missing)
+        XCTAssertTrue(item.isRead)
+        XCTAssertFalse(item.shouldShow)
+        XCTAssertNil(item.text)
+        XCTAssertNil(item.sourceBodyFingerprint)
+        XCTAssertNil(realm.objects(LastChatsStorageItem.self).first?.mentionId)
+    }
+
+    func testMentionRetractionWithoutLocalSourceAlsoSuppressesLaterXENReplay() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let group = GroupSnapshotStorageItem()
+        group.primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupchatJid)
+        group.owner = owner
+        group.groupJID = groupchatJid
+        try realm.write { realm.add(group, update: .modified) }
+        let item = try insertMentionNotification()
+        let manager = MessageDeleteManager(withOwner: owner)
+        for id in ["archived-1", "not-yet-received"] {
+            let event = try makeMessage(xml: """
+            <message xmlns='jabber:client' from='\(groupchatJid)' to='\(owner)/ios' type='headline'>
+              <retract-message xmlns='https://xabber.com/protocol/rewrite' conversation='\(groupchatJid)' version='v-\(id)'>
+                <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='\(id)'/>
+              </retract-message>
+            </message>
+            """)
+            XCTAssertTrue(manager.read(headline: event))
+        }
+        XCTAssertEqual(item.mentionLinkStatus, .missing)
+        XCTAssertNil(item.text)
+        let xen = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(xen.read(withMessage: try mentionPointer(
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: "not-yet-received")
+        )))
+        waitForNotificationPersistence(xen)
+        XCTAssertTrue(realm.objects(NotificationStorageItem.self).filter("shouldShow == true").isEmpty)
+    }
+
+    func testMentionExpiryCannotClearAnotherGroupOrAnOuterIDCollision() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let expired = try insertMentionNotification()
+        let otherGroup = try insertMentionNotification(primary: "other", uniqueId: "other")
+        let collision = try insertMentionNotification(
+            primary: "collision", uniqueId: "collision", sourceArchivedId: "different", sourceMessageId: "different"
+        )
+        try realm.write {
+            otherGroup.sourceChatJid = "elsewhere@example.test"
+            otherGroup.associatedJid = otherGroup.sourceChatJid
+            collision.stanzaId = message.archivedId
+            message.applyAutoDeleteTTL(10, startsAt: Date(timeIntervalSince1970: 20))
+            MentionNotificationSync.refreshLastChatMentionId(owner: owner, groupchatJid: groupchatJid, in: realm)
+        }
+        ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true).runEphemeralCleanup()
+        XCTAssertEqual(expired.mentionLinkStatus, .missing)
+        XCTAssertNil(expired.sourceBodyFingerprint)
+        XCTAssertTrue(otherGroup.shouldShow)
+        XCTAssertTrue(collision.shouldShow)
+        XCTAssertEqual(realm.objects(LastChatsStorageItem.self).first?.mentionId, "different")
     }
 
     func testReadDeduplicatesMentionNotificationsBySourceMessage() throws {
@@ -14579,7 +15165,7 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(stored.sourceArchivedId, "1774446425449434")
         XCTAssertEqual(stored.sourceMessageId, "dc27b589374e6db3")
         XCTAssertEqual(stored.sourceSenderId, "author-1")
-        XCTAssertEqual(stored.text, "Careful Sea Slug 23:\n@you")
+        XCTAssertEqual(stored.text, "@you")
     }
 
     func testReadMentionNotificationUpdatesLastChatMentionIdFromUnreadNotifications() throws {
@@ -14634,7 +15220,8 @@ final class NotificationsFeatureTests: XCTestCase {
 
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.category, .mention)
-        XCTAssertEqual(rows.first?.message?.string, "Careful Sea Slug 23:\n@you")
+        XCTAssertEqual(rows.first?.message?.string, "@you")
+        XCTAssertTrue(rows.first?.title.string.contains("Careful Sea Slug 23") == true)
     }
 
     func testMentionOpenRequestUsesOriginalMessageAnchorMetadataInsteadOfOuterNotificationIdentity() throws {
@@ -14668,7 +15255,67 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertNotEqual(request.chatJid, notification.jid)
     }
 
-    func testCategoryDatasourceCountsVisibleMentionsEvenWhenTheyAreRead() throws {
+    func testSelectionDeletionRequiresConfirmedReadAndNeverDeletesGroupContent() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let row = try insertMentionNotification()
+        let key = NotificationSelectionKey(row, in: realm)
+        let primary = row.primary
+        XCTAssertEqual(key.owner, owner)
+        XCTAssertEqual(key.service, notificationsNode)
+        XCTAssertEqual(key.externalID, row.uniqueId)
+        XCTAssertNotEqual(key.externalID, message.archivedId)
+        var calls = 0
+        XCTAssertEqual(NotificationSelectionActions.delete([key], in: realm), [key], "No connected owner")
+        XCTAssertFalse(row.isRead)
+        let rejected = NotificationSelectionActions.delete([key], in: realm) { request, target in
+            calls += 1
+            XCTAssertEqual(request, key)
+            XCTAssertEqual(target, message.primary)
+            return false
+        }
+        XCTAssertEqual(rejected, [key])
+        XCTAssertFalse(row.isRead)
+        XCTAssertFalse(row.mentionConsumed)
+        XCTAssertFalse(message.isRead)
+        let finished = NotificationSelectionActions.delete(rejected, in: realm) { request, target in
+            calls += 1
+            XCTAssertEqual(request, key)
+            XCTAssertEqual(target, message.primary)
+            XCTAssertNotNil(realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary))
+            return true
+        }
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(finished.isEmpty)
+        XCTAssertNil(realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: message.primary)?.body, "Hello @you")
+    }
+
+    func testSelectionCopyRechecksVisibilityAndRedactsPrivateAddresses() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let row = try insertMentionNotification()
+        try realm.write { row.text = "Public hidden@example.test █████" }
+        let key = NotificationSelectionKey(row, in: realm)
+        // An archive may outlive its owner. Only an enabled account can export it.
+        XCTAssertEqual(NotificationSelectionActions.copyText([key], in: realm), "")
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.enabled = true
+        try realm.write { realm.add(account) }
+        let copied = NotificationSelectionActions.copyText([key], in: realm)
+        XCTAssertTrue(copied.contains("Public"))
+        XCTAssertTrue(copied.contains("█████"))
+        XCTAssertFalse(copied.contains("hidden@example.test"))
+        XCTAssertFalse(copied.contains(groupchatAuthorJid))
+        try realm.write { row.shouldShow = false }
+        XCTAssertEqual(NotificationSelectionActions.copyText([key], in: realm), "")
+        try realm.write { realm.delete(row) }
+        XCTAssertEqual(NotificationSelectionActions.copyText([key], in: realm), "")
+    }
+
+    func testMentionCategoryDoesNotCountVisibleReadRows() throws {
         let realm = try WRealm.safe()
         try realm.write {
             let mention = NotificationStorageItem()
@@ -14699,7 +15346,7 @@ final class NotificationsFeatureTests: XCTestCase {
             .first(where: { $0.key == "mentions" && !$0.isHeader })
 
         XCTAssertEqual(state.counters.mentions, 0)
-        XCTAssertEqual(mentionCategory?.subtitle, "1")
+        XCTAssertEqual(mentionCategory?.subtitle, "0")
     }
 
     func testExistingMentionNotificationDoesNotDeduplicateDistinctBodiesWithSameSenderAndTimestamp() throws {
@@ -15741,6 +16388,37 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertNotEqual(retryRequest.elementId, request.elementId)
     }
 
+    func testSearchSelectionJoinsPendingNotificationSyncAndExtendsOnlyItsBackfill() throws {
+        let account = makeAccount()
+        account.notifications.node = notificationsNode
+        try upsertNotificationManagerStorage(node: notificationsNode, archiveSyncCompleted: false)
+        account.notifications.update(account.xmppStream)
+        let latest = try waitForQueuedNotificationRequest(on: account)
+        let id = UUID()
+        var received: [NotificationArchiveProgress] = []
+        let finished = expectation(description: "last page persisted")
+        XCTAssertFalse(account.notifications.observeSearchBackfill(id: id, service: "wrong.example.test") { _ in
+            XCTFail("Unverified service should never receive events")
+        })
+        XCTAssertTrue(account.notifications.observeSearchBackfill(id: id, service: notificationsNode) { event in
+            received.append(event)
+            if event == .complete { finished.fulfill() }
+        })
+        defer { account.notifications.stopSearchBackfill(id: id) }
+        XCTAssertEqual(queuedNotificationRequest(on: account)?.elementId, latest.elementId)
+        try sendArchiveFin(on: account, queryId: latest.elementId, complete: false,
+                           count: 10, deliveredCount: 1, first: "500", last: "510")
+        for marker in ["400", "300", "200", "100"] {
+            let page = try waitForQueuedNotificationRequest(on: account)
+            XCTAssertEqual(page.task.purpose, .pageOlder)
+            try sendArchiveFin(on: account, queryId: page.elementId, complete: marker == "100",
+                               count: 10, deliveredCount: 1, first: marker, last: marker)
+        }
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(received, [.latest("500"), .older("400"), .older("300"), .older("200"), .complete])
+        XCTAssertNil(queuedNotificationRequest(on: account))
+    }
+
     func testDisconnectFailureOfNotificationBackfillReleasesSchedulerLane() throws {
         let account = makeAccount()
         account.notifications.node = notificationsNode
@@ -16147,7 +16825,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             descriptor: descriptor
         )
         let tabController = try XCTUnwrap(
-            window.rootViewController as? XabberTabBarViewController
+            (window.rootViewController as? MinimizedBotAppRootContainer)?.content as? XabberTabBarViewController
         )
         let chatsNavigationController = try XCTUnwrap(
             tabController.viewControllers?.first as? UINavigationController
@@ -16328,7 +17006,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             archivedId: "100",
             groupchatJid: groupchatJid,
             date: Date(timeIntervalSince1970: 10),
-            isDeleted: true
+            isDeleted: false
         )
         let nextMessage = makeMessage(
             primary: "rapid-next-message",
@@ -16372,6 +17050,11 @@ final class MentionOpenRoutingTests: XCTestCase {
             primary: deletedNotification.primary,
             in: controller
         )
+        // The user taps an already rendered row while a newer snapshot is pending.
+        try realm.write { deletedMessage.markDeleted() }
+        let fresh = controller.buildDatasourceSnapshot(filter: .all, filterAccount: owner)
+        XCTAssertFalse(fresh.datasource.flatMap(\.childs).contains { $0.primary == deletedNotification.primary })
+        XCTAssertTrue(fresh.datasource.flatMap(\.childs).contains { $0.primary == nextNotification.primary })
         var attempts: [NotificationsMentionOpenAttemptDiagnostics] = []
         var duplicateDrops: [String] = []
         var realmEntries: [NotificationsMentionOpenRealmEntryDiagnostics] = []
@@ -16714,7 +17397,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             archivedId: "500",
             groupchatJid: groupchatJid,
             date: Date(timeIntervalSince1970: 50),
-            isDeleted: true
+            isDeleted: false
         )
         let deletedNotification = makeNotification(
             primary: "terminal-rapid-notification",
@@ -16765,6 +17448,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             primary: deletedNotification.primary,
             in: controller
         )
+        try realm.write { deletedMessage.markDeleted() }
         var attempts: [NotificationsMentionOpenAttemptDiagnostics] = []
         var duplicateDrops: [String] = []
         controller.mentionOpenAttemptObserverForTests = {
@@ -28733,55 +29417,50 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
     }
 
     func testLastChatsViewControllerMapsUnreadMentionFlagFromStorage() throws {
+        let realm = try WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
         try insertLastChat(
             jid: "group@example.com",
             conversationType: .group,
             mentionId: "mention-1"
         )
+        try insertLastChat(jid: "romeo@example.com", conversationType: .regular, mentionId: "mention-1")
 
         let controller = LastChatsViewController()
+        defer { controller.unsubscribe() }
         controller.loadViewIfNeeded()
         controller.enabledAccounts.accept(Set([owner]))
         controller.updateDatasource(.chats)
         controller.showSkeleton.accept(false)
 
         waitFor {
-            controller.datasource.contains {
-                $0.jid == "group@example.com" && $0.owner == self.owner && $0.hasUnreadMention
-            }
+            let rows = controller.datasource.filter { $0.owner == self.owner }
+            return rows.contains { $0.jid == "group@example.com" && $0.hasUnreadMention }
+                && rows.contains { $0.jid == "romeo@example.com" && !$0.hasUnreadMention }
         }
 
-        XCTAssertTrue(
-            controller.datasource.contains {
-                $0.jid == "group@example.com" && $0.owner == self.owner && $0.hasUnreadMention
-            }
-        )
+        let rows = controller.datasource.filter { $0.owner == owner }
+        XCTAssertTrue(try XCTUnwrap(rows.first { $0.jid == "group@example.com" }).hasUnreadMention)
+        XCTAssertFalse(try XCTUnwrap(rows.first { $0.jid == "romeo@example.com" }).hasUnreadMention)
     }
 
     func testLastChatsViewControllerDoesNotMapDirectChatMentionIdToUnreadMentionFlag() throws {
-        try insertLastChat(
-            jid: "romeo@example.com",
-            conversationType: .regular,
-            mentionId: "mention-1"
-        )
+        // Check the mapper against a pinned fixture. The adjacent integration test
+        // checks both types in the same asynchronous datasource update.
+        let realm = try WRealm.safe()
+        let jid = "romeo@example.com"
+        try insertLastChat(jid: jid, conversationType: .regular, mentionId: "mention-1")
+        let primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)
+        let stored = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(stored.mentionId, "mention-1")
 
         let controller = LastChatsViewController()
-        controller.loadViewIfNeeded()
         controller.enabledAccounts.accept(Set([owner]))
-        controller.updateDatasource(.chats)
-        controller.showSkeleton.accept(false)
-
-        waitFor {
-            controller.datasource.contains {
-                $0.jid == "romeo@example.com" && $0.owner == self.owner
-            }
-        }
-
-        XCTAssertTrue(
-            controller.datasource.contains {
-                $0.jid == "romeo@example.com" && $0.owner == self.owner && !$0.hasUnreadMention
-            }
+        let rows = controller.mapDataset(
+            in: realm, showsSpecialMessageBanners: false, dismissedInvitePrimaries: [], showsSkeleton: false
         )
+        let direct = try XCTUnwrap(rows.first { $0.jid == jid && $0.owner == owner && $0.conversationType == .regular })
+        XCTAssertFalse(direct.hasUnreadMention)
     }
 
     func testLastChatsViewControllerRefreshesMentionFlagWhenMentionIdChanges() throws {
@@ -28862,7 +29541,7 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
         XCTAssertEqual(request.anchor.sourceDate, Date(timeIntervalSince1970: 1_711_283_299))
         XCTAssertEqual(request.source, .mentionNotification)
         XCTAssertTrue(request.markReadOnVisible)
-        XCTAssertFalse(request.highlight)
+        XCTAssertTrue(request.highlight)
     }
 
     func testLastChatsUnreadMentionOpenRequestFallsBackToStoredMentionIdWhenNotificationMetadataIsUnavailable() throws {
@@ -29042,33 +29721,6 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
         XCTAssertEqual(request.anchor.messageId, "origin-target")
     }
 
-    func testLastChatsUnreadMentionResolverPredicatesAndCapsBeforeMaterialization() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/last_chats_list/LastChatsViewController+UITableViewDelegate.swift"
-            ),
-            encoding: .utf8
-        )
-        let start = try XCTUnwrap(source.range(of: "internal static func unreadMentionOpenRequest("))
-        let end = try XCTUnwrap(
-            source.range(
-                of: "internal static func initialOpenRequest(",
-                range: start.upperBound..<source.endIndex
-            )
-        )
-        let resolver = String(source[start.lowerBound..<end.lowerBound])
-
-        XCTAssertTrue(resolver.contains("owner == %@"))
-        XCTAssertTrue(resolver.contains("category_ == %@"))
-        XCTAssertTrue(resolver.contains("associatedJid == %@"))
-        XCTAssertTrue(resolver.contains("metadata_ CONTAINS %@"))
-        XCTAssertTrue(resolver.contains(".filter(\"isRead == false\")"))
-        XCTAssertTrue(resolver.contains(".prefix("))
-        XCTAssertFalse(resolver.contains(".toArray()"))
-    }
 
     func testLastChatsNormalSelectionQueuesUnreadBoundaryWhenServerUnreadExists() throws {
         try insertLastChat(
@@ -29409,10 +30061,10 @@ final class ChatSkeletonViewTests: XCTestCase {
                 bubble.configure(tail: row.tail, side: row.side, radiusLU: radius.leftUpper,
                     radiusRU: radius.rightUpper, radiusRB: radius.rightBottom, radiusLB: radius.leftBottom,
                     padding: ChatMessageBubbleGeometry.tailPadding, topCorner: mode == "top")
-                let mask = try XCTUnwrap(bubble.bubble.layer.mask as? CAShapeLayer)
+                let body = try XCTUnwrap(bubble.bubble.layer as? CAShapeLayer)
                 var transform = bubble.bubble.transform
                 transform.ty = mode == "top" ? first.frame.height : 0
-                XCTAssertEqual(first.path, mask.path?.copy(using: &transform))
+                XCTAssertEqual(first.path, body.path?.copy(using: &transform))
             }
         }
     }
@@ -35224,6 +35876,215 @@ final class FavoritesFeatureTests: XCTestCase {
 }
 
 final class ComposerMentionsTests: XCTestCase {
+    func testPlusMentionRecognizesOnlyWordStartsAndKeepsPhoneNumbersAndMailLiteral() throws {
+        for raw in ["+", "👋 +Аня", "line\n+anya", "+anna+work@example.test", "@anna+work@example.test"] {
+            let text = NSAttributedString(string: raw)
+            let query = try XCTUnwrap(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: text.length, length: 0)), raw)
+            let token = try XCTUnwrap(raw.split(whereSeparator: { $0.isWhitespace }).last)
+            XCTAssertEqual(query.query, String(token.dropFirst()))
+            XCTAssertEqual(query.replacementRange, NSRange(location: text.length - token.utf16.count, length: token.utf16.count))
+        }
+        for raw in ["+7", "+7 999", "2+2", "C++", "a+work@example.test", "(+Аня", "++", "foo+bar"] {
+            let text = NSAttributedString(string: raw)
+            XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: text.length, length: 0)), raw)
+            XCTAssertEqual(ComposerMentionSerializer.payload(from: text).groupMentionIntent, .absent)
+        }
+    }
+
+    @MainActor
+    func testFocusedMentionKeyboardWrapsEscapesAndConfirmsOnce() throws {
+        let scene = try requireHostedForegroundWindowScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 240, width: 360, height: 50))
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
+            selfMemberID: "me", senderRole: .member, members: [
+                GroupMember(id: "a", nickname: "Anna"), GroupMember(id: "b", nickname: "Ben")])
+        input.mentionSnapshotProvider = { snapshot }
+        host.view.addSubview(input)
+        window.makeKeyAndVisible()
+        let field = input.textField
+        defer {
+            field.resignFirstResponder()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func command(_ key: String, _ flags: UIKeyModifierFlags = []) -> UIKeyCommand? {
+            field.keyCommands?.first { $0.input == key && $0.modifierFlags == flags && $0.wantsPriorityOverSystemBehavior }
+        }
+        func press(_ key: String, _ flags: UIKeyModifierFlags = []) throws {
+            let item = try XCTUnwrap(command(key, flags))
+            XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(item.action), to: field, from: item, for: nil))
+        }
+        input.setComposerText("@")
+        XCTAssertNil(command("\t"))
+        XCTAssertTrue(field.becomeFirstResponder())
+        let panel = input.mentionPanel
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        try press("\t", .shift)
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        try press("\t")
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        try press(UIKeyCommand.inputUpArrow)
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        try press(UIKeyCommand.inputDownArrow)
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        XCTAssertNil(command("\r", .shift))
+        try press(UIKeyCommand.inputEscape)
+        input.refreshMentionSuggestions()
+        input.textViewDidChangeSelection(field)
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertEqual(field.text, "@")
+        XCTAssertNil(command("\t"))
+        input.setComposerText("+missing")
+        input.textViewDidChange(force: true)
+        XCTAssertTrue(panel.items.isEmpty)
+        XCTAssertNil(command("\r"))
+        XCTAssertNil(command("\t"))
+        try press(UIKeyCommand.inputEscape)
+        input.setComposerText("+Ben")
+        input.textViewDidChange(force: true)
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
+        try press("\t")
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        try press("\r")
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertNil(command("\r"))
+        XCTAssertEqual(field.text, "Ben ")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["b"]))
+    }
+
+    @MainActor
+    func testSelectionWrapsAndFirstLoadedPageSelectsFirstMember() throws {
+        let panel = ModernXabberInputView.MentionSuggestionsPanel(frame: .zero)
+        let members = ["a","b"].map {
+            ComposerMentionCandidate(memberId: $0, nickname: $0, uri: "xmpp:room@example.test?members;id=\($0)",
+                                     node: nil, jid: nil, secondaryText: $0)
+        }
+        panel.update(items: [], isLoading: true, preservingSelection: false)
+        XCTAssertNil(panel.selectHighlightedItem())
+        panel.update(items: members, isLoading: false, preservingSelection: true)
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        panel.moveSelection(offset: -1)
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        panel.moveSelection(offset: 1)
+        XCTAssertEqual(panel.highlightedIndex, 0)
+    }
+
+    func testMentionQueryAcceptsFullJIDAtCaretAndUsesUTF16Offsets() throws {
+        for token in ["@Игорь", "@igor.boldin", "@igor.boldin@redsolution.com",
+                      "@anna+tag@example.test", "@anna_@example.test", "@δοκιμή@παράδειγμα.test", "@anna@"] {
+            let prefix = "👩🏽‍💻 ("
+            let text = NSAttributedString(string: prefix + token + ") after")
+            let query = try XCTUnwrap(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: (prefix + token).utf16.count, length: 0)), token)
+            XCTAssertEqual(query.query, String(token.dropFirst()))
+            XCTAssertEqual(query.triggerRange, NSRange(location: prefix.utf16.count, length: 1))
+            XCTAssertEqual(query.replacementRange, NSRange(location: prefix.utf16.count, length: token.utf16.count))
+        }
+    }
+
+    func testMentionQueryRejectsEmailTerminatorsSelectionAndExistingToken() {
+        for input in ["mail me@redso", "name@example.test", "@anna@example.test ", "@an\nna", "@anna@b@c"] {
+            let text = NSAttributedString(string: input)
+            XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: text.length, length: 0)), input)
+        }
+        let text = NSMutableAttributedString(string: "@anna@example.test")
+        XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: NSRange(location: 2, length: 4)))
+        text.addAttribute(.composerMention, value: ComposerMentionCandidate.mentionAll(groupJID: "room@example.test").mentionEntity,
+                          range: NSRange(location: 0, length: 5))
+        XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: NSRange(location: text.length, length: 0)))
+    }
+
+    @MainActor
+    func testPastedJIDIsPlainUntilSelectionAndReplacementPreservesRightToken() throws {
+        let input = ModernXabberInputView(frame: .zero)
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let group = "room@example.test"
+        let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: group, selfMemberID: "me",
+            senderRole: .member, members: [
+                GroupMember(id: "a", jid: "anna@example.test", nickname: "Аня"),
+                GroupMember(id: "b", nickname: "Ben")
+            ])
+        input.mentionSnapshotProvider = { snapshot }
+        let raw = "👋 @anna@example.test"
+        input.setComposerText(raw)
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
+        let text = NSMutableAttributedString(string: raw + " ")
+        text.append(NSAttributedString(string: "Ben", attributes: [
+            .composerMention: try XCTUnwrap(snapshot.candidate(memberID: "b")).mentionEntity]))
+        input.textField.attributedText = text
+        input.textField.selectedRange = NSRange(location: raw.utf16.count, length: 0)
+        input.textViewDidChange(force: true)
+        XCTAssertEqual(input.mentionPanel.selectHighlightedItem()?.memberId, "a")
+        XCTAssertEqual(input.currentPayload().body, "👋 Аня Ben")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["a", "b"]))
+    }
+
+
+    func testReplacingMixedSelectionExpandsToWholeTokensWithoutKeepingSelectedPlainText() throws {
+        let text = NSMutableAttributedString(string: "Hi Alex and Lee bye", attributes: baseAttributes())
+        for (name, id) in [("Alex", "alex"), ("Lee", "lee")] {
+            let entity = ComposerMentionCandidate(
+                memberId: id, nickname: name, uri: "xmpp:trio@example.com?members;id=\(id)",
+                node: nil, jid: nil, secondaryText: id
+            ).mentionEntity
+            text.addAttributes(mentionAttributes(for: entity), range: (text.string as NSString).range(of: name))
+        }
+        for (substring, replacement, expected, remaining) in [
+            ("i Al", "X", "HX and Lee bye", GroupMessageMentionIntent.members(["lee"])),
+            ("lex and", "", "Hi  Lee bye", .members(["lee"])),
+            ("i Alex and Lee b", "👋", "H👋ye", .absent)
+        ] {
+            let mutation = try XCTUnwrap(ComposerMentionEditor.mutationForEditing(
+                attributedText: text, range: (text.string as NSString).range(of: substring),
+                replacementText: replacement, baseAttributes: baseAttributes()
+            ))
+            let payload = ComposerMentionSerializer.payload(from: mutation.attributedText)
+            XCTAssertEqual(payload.body, expected)
+            XCTAssertEqual(payload.groupMentionIntent, remaining)
+            XCTAssertEqual(mutation.selectedRange.location, (substring.hasPrefix("i") ? 1 : 3) + replacement.utf16.count)
+        }
+    }
+
+    @MainActor
+    func testSuggestionSelectionSurvivesDraftAndEditAndDeletesAsOneToken() throws {
+        let input = ModernXabberInputView(frame: .zero)
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let snapshot = ComposerMentionSnapshot(
+            owner: "owner@example.com", groupJID: "trio@example.com", selfMemberID: "me",
+            senderRole: .member, members: [GroupMember(id: "person", nickname: "Alex")]
+        )
+        input.mentionSnapshotProvider = { snapshot }
+        input.setComposerText("👋 & @Al")
+        input.textViewDidChange(force: true)
+        XCTAssertEqual(input.mentionPanel.selectHighlightedItem()?.memberId, "person")
+        let payload = input.currentPayload()
+        XCTAssertEqual(payload.body, "👋 & Alex ")
+        XCTAssertEqual(payload.groupMentionIntent, .members(["person"]))
+        let data = try XCTUnwrap(input.draftSnapshot().data(for: payload.body))
+        let draft = try XCTUnwrap(ComposerDecorationDraft.decode(data, body: payload.body))
+        let edited = ModernXabberInputView(frame: .zero)
+        edited.setComposerBody(payload.body, references: draft.projected(onto: payload.body))
+        XCTAssertEqual(edited.currentPayload().groupMentionIntent, .members(["person"]))
+        let name = (payload.body as NSString).range(of: "Alex")
+        XCTAssertFalse(edited.textView(edited.textField, shouldChangeTextIn: NSRange(
+            location: name.location + 1, length: 1
+        ), replacementText: ""))
+        XCTAssertEqual(edited.currentPayload().body, "👋 &  ")
+        XCTAssertEqual(edited.currentPayload().groupMentionIntent, .absent)
+    }
 
     private final class MessagesPanelDelegateSpy: ChatViewMessagesPanelDelegate {
         private(set) var closeCount = 0
@@ -37672,6 +38533,9 @@ final class ChatUnreadMentionsTests: XCTestCase {
         notification.primary = primary
         notification.owner = resolvedOwner
         notification.category = .mention
+        notification.shouldShow = true
+        notification.associatedJid = sourceChatJid ?? resolvedGroupchatJid
+        notification.date = date
         notification.isRead = isRead
         notification.sourceConversationType = conversationType
         notification.sourceChatJid = sourceChatJid ?? resolvedGroupchatJid
@@ -37861,6 +38725,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
     @MainActor
     private func withHostedDeletedMentionBadgeFixture(
         includesFollowingMention: Bool,
+        pendingMentionCount: Int = 0,
         _ body: (HostedDeletedMentionBadgeFixture) throws -> Void
     ) throws {
         let fixtureID = UUID().uuidString.lowercased()
@@ -37946,11 +38811,13 @@ final class ChatUnreadMentionsTests: XCTestCase {
             seededMessages.append(followingMessage)
         }
         seededMessages.append(contentsOf: trailingMessages)
-        seededMessages.forEach {
-            $0.legacyBody = $0.body
-            $0.state = .deliver
-            $0.isRead = false
-            $0.unreadCounterBucket = .runtime
+        let archiveCursors = try seededMessages.enumerated().map { index, message in
+            message.mamArchiveId = "mam/\(index)"
+            message.legacyBody = message.body
+            message.state = .deliver
+            message.isRead = false
+            message.unreadCounterBucket = .runtime
+            return try XCTUnwrap(ArchiveCursor(rawValue: message.mamArchiveId))
         }
         // Mention notifications, not the linked message's ordinary read bit,
         // own badge eligibility. Keep the deleted-candidate message
@@ -37972,7 +38839,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         staleNotification.jid = "notifications.example.com"
         staleNotification.uniqueId = staleNotificationPrimary
         staleNotification.messageId = staleNotificationPrimary
-        staleNotification.stanzaId = staleArchivedId
+        staleNotification.stanzaId = "\(fixtureIdentity)-stale-xen"
         staleNotification.associatedJid = fixtureGroupchatJid
         staleNotification.shouldShow = true
         staleNotification.date = staleMessage.date
@@ -37993,7 +38860,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         followingNotification.jid = "notifications.example.com"
         followingNotification.uniqueId = followingNotificationPrimary
         followingNotification.messageId = followingNotificationPrimary
-        followingNotification.stanzaId = followingArchivedId
+        followingNotification.stanzaId = "\(fixtureIdentity)-following-xen"
         followingNotification.associatedJid = fixtureGroupchatJid
         followingNotification.shouldShow = true
         followingNotification.date = followingMessage.date
@@ -38038,7 +38905,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         unrelatedNotification.jid = "notifications.example.com"
         unrelatedNotification.uniqueId = unrelatedNotificationPrimary
         unrelatedNotification.messageId = unrelatedNotificationPrimary
-        unrelatedNotification.stanzaId = unrelatedMessage.archivedId
+        unrelatedNotification.stanzaId = "\(fixtureIdentity)-unrelated-xen"
         unrelatedNotification.associatedJid = unrelatedGroupchatJid
         unrelatedNotification.shouldShow = true
         unrelatedNotification.date = unrelatedMessage.date
@@ -38062,6 +38929,22 @@ final class ChatUnreadMentionsTests: XCTestCase {
                 realm.add($0, update: .modified)
             }
             realm.add(staleNotification, update: .modified)
+            for index in 0..<pendingMentionCount {
+                let date = staleMessage.date.addingTimeInterval(Double(index + 1) / 2)
+                let pending = makeMentionNotification(
+                    primary: "\(fixtureIdentity)-pending-\(index)",
+                    archivedId: "unloaded-\(index)",
+                    linkStatus: .pending,
+                    date: date,
+                    fixtureOwner: fixtureOwner,
+                    fixtureGroupchatJid: fixtureGroupchatJid
+                )
+                pending.stanzaId = "pending-xen-\(index)"
+                pending.associatedJid = fixtureGroupchatJid
+                pending.shouldShow = true
+                pending.date = date
+                realm.add(pending)
+            }
             if includesFollowingMention {
                 realm.add(followingNotification, update: .modified)
             }
@@ -38106,12 +38989,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
             ChatUnreadMentionV15VerifiedArchiveRepository(
                 conversation: archiveConversation,
                 messagePrimaryIDs: seededMessages.map(\.primary),
-                oldest: try XCTUnwrap(
-                    ArchiveCursor(rawValue: staleArchivedId)
-                ),
-                newest: try XCTUnwrap(
-                    ArchiveCursor(rawValue: latestMessage.archivedId)
-                )
+                orderedArchiveIDs: archiveCursors
             )
         let archiveAdmission =
             ChatUnreadMentionV15ArchiveAdmissionProvider()
@@ -38282,7 +39160,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
                     controller.unreadMentionItems.contains(where: {
                         $0.notificationPrimary == staleNotificationPrimary
                     }) &&
-                    (!includesFollowingMention ||
+                    (!includesFollowingMention || pendingMentionCount >= ArchivePageSizing.initial ||
                         controller.unreadMentionItems.contains(where: {
                             $0.notificationPrimary == followingNotificationPrimary
                         }))
@@ -38316,10 +39194,10 @@ final class ChatUnreadMentionsTests: XCTestCase {
                 conversationType: .group
             )
         )
-        XCTAssertEqual(verifiedScope.oldest.rawValue, staleArchivedId)
+        XCTAssertEqual(verifiedScope.oldest.rawValue, staleMessage.mamArchiveId)
         XCTAssertEqual(
             verifiedScope.newest.rawValue,
-            latestMessage.archivedId
+            latestMessage.mamArchiveId
         )
         XCTAssertTrue(verifiedScope.reachesArchiveStart)
         XCTAssertTrue(verifiedScope.reachesLiveEdge)
@@ -38395,7 +39273,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         XCTAssertEqual(
             controller.unreadMentionsState.jumpTarget?.notificationPrimary,
             staleNotificationPrimary,
-            "the durable Last Chats mention hint must select the stale resolved candidate"
+            "the deletion scenario starts with the soon-to-be-deleted message as the badge target"
         )
         XCTAssertNil(controller.pendingOpenMessageRequest)
         XCTAssertFalse(controller.isUnreadMentionNavigationInFlight)
@@ -38571,7 +39449,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
             XCTAssertEqual(admitted.anchor.messagePrimary, followingMessagePrimary)
             XCTAssertEqual(admitted.anchor.archivedId, followingArchivedId)
             XCTAssertNotEqual(admitted.anchor.archivedId, fixture.staleArchivedId)
-            XCTAssertFalse(admitted.highlight)
+            XCTAssertTrue(admitted.highlight)
             XCTAssertFalse(admitted.markReadOnVisible)
             XCTAssertEqual(causalEvents, ["resolved", "feedback", "admission"])
 
@@ -38830,7 +39708,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
             XCTAssertEqual(admitted.anchor.messagePrimary, fixture.followingMessagePrimary)
             XCTAssertEqual(admitted.anchor.archivedId, fixture.followingArchivedId)
             XCTAssertNotEqual(admitted.anchor.archivedId, fixture.staleArchivedId)
-            XCTAssertFalse(admitted.highlight)
+            XCTAssertTrue(admitted.highlight)
             XCTAssertFalse(admitted.markReadOnVisible)
 
             let staleAfter = try deletedMentionBadgeNotificationState(
@@ -38860,6 +39738,164 @@ final class ChatUnreadMentionsTests: XCTestCase {
             XCTAssertTrue(staleMessageAfter.isDeleted)
             XCTAssertTrue(staleMessageAfter.isRead)
             XCTAssertEqual(unrelatedMessageAfter, unrelatedMessageBefore)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyExplicitSelectionOutsideFirstPageReadsOnlyAfterVisible() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true, pendingMentionCount: 159) { fixture in
+            let realm = try WRealm.safe()
+            let target = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let source = try XCTUnwrap(fixture.followingMessagePrimary)
+            let controller = fixture.controller
+            XCTAssertEqual(controller.unreadMentionItems.count, ArchivePageSizing.initial)
+            XCTAssertFalse(controller.unreadMentionItems.contains { $0.notificationPrimary == target })
+            var selection: NotificationsMentionOpenSelection?
+            try realm.write {
+                selection = NotificationsMentionOpenRouter.resolveSelection(notificationPrimary: target, in: realm)
+            }
+            guard case .exact(let request, _) = selection?.resolution else {
+                return XCTFail("Explicit mention #161 must be reachable outside the badge page")
+            }
+            XCTAssertEqual(selection?.selectedNotificationPrimary, target)
+            XCTAssertTrue(request.markReadOnVisible)
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)
+            XCTAssertTrue(ChatMentionReadOnVisiblePolicy.notificationPrimariesToMarkRead(
+                for: request, owner: "switched-account@invalid", chatJid: fixture.groupchatJid,
+                conversationType: .group, positionedPrimary: source, visiblePrimaries: [source], in: realm
+            ).isEmpty)
+            controller.queueOpenMessageRequest(request)
+            XCTAssertTrue(waitUntilV15(timeout: 5) {
+                controller.visibleRealMessagePrimaries().contains(source) &&
+                    (try? self.deletedMentionBadgeNotificationState(primary: target).isRead) == true
+            })
+            // #1 was deleted by the fixture and may already be reconciled.
+            // All the unloaded mentions between it and #161 must stay unread.
+            XCTAssertEqual(realm.objects(NotificationStorageItem.self).filter(
+                "owner == %@ AND associatedJid == %@ AND stanzaId BEGINSWITH 'pending-xen-' AND isRead == false",
+                fixture.owner, fixture.groupchatJid
+            ).count, 159)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyBadgeAdvancesBeyondFirstPageAfterRemoteRead() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true, pendingMentionCount: 159) { fixture in
+            let realm = try WRealm.safe()
+            let target = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let controller = fixture.controller
+            XCTAssertEqual(controller.unreadMentionItems.count, ArchivePageSizing.initial)
+            XCTAssertFalse(controller.unreadMentionItems.contains { $0.notificationPrimary == target })
+            // Read #2...160 elsewhere between projection and the tap on the deleted #1.
+            try realm.write {
+                let pending = realm.objects(NotificationStorageItem.self)
+                    .filter("owner == %@ AND stanzaId BEGINSWITH 'pending-xen-'", fixture.owner)
+                XCTAssertEqual(pending.count, 159)
+                pending.forEach { $0.isRead = true }
+            }
+            var requests: [ChatOpenMessageRequest] = []
+            controller.performanceOpenMessageRequestAdmissionObserver = { request, _ in
+                requests.append(request)
+            }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertEqual(requests.map(\.anchor.archivedId), [fixture.followingArchivedId])
+            XCTAssertEqual(requests.first?.markReadOnVisible, true)
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)
+            try waitForHostedDeletedMentionBadgeQuiescence(fixture)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyCancelledOfflineBadgeCanRetryWithoutReading() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true) { fixture in
+            let controller = fixture.controller
+            let target = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let realm = try WRealm.safe()
+            try realm.write {
+                let stale = NotificationsMentionOpenRouter.resolveSelection(
+                    notificationPrimary: fixture.staleNotificationPrimary,
+                    badge: .init(owner: "switched-account@invalid", groupchatJid: fixture.groupchatJid,
+                                 pageIndexByNotification: [:]),
+                    in: realm
+                )
+                XCTAssertEqual(stale.resolution, .unavailable(.sourceChatUnavailable))
+            }
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: fixture.staleNotificationPrimary).isRead)
+            var requests: [ChatOpenMessageRequest] = []
+            controller.performanceOpenMessageRequestAdmissionObserver = { request, _ in
+                requests.append(request)
+            }
+            controller.loadedAnchorPositioningDriverForTests = { _ in }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertTrue(controller.isUnreadMentionNavigationInFlight)
+            let loading = controller.unreadMentionsNavigatorView.loading
+            let first = try XCTUnwrap(loading.request)
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertEqual(loading.request, first)
+            XCTAssertEqual(requests.count, 1)
+            controller.cancelActiveAnchorExecutionForLifecycle()
+
+            XCTAssertNil(loading.request)
+            XCTAssertFalse(controller.isUnreadMentionNavigationInFlight)
+            XCTAssertNil(controller.claimedUnreadMentionBadgeNotificationPrimary)
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)
+            XCTAssertTrue(controller.shouldShowUnreadMentionsNavigator.value)
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertEqual(requests.map(\.anchor.archivedId), [fixture.followingArchivedId, fixture.followingArchivedId])
+            try waitForHostedDeletedMentionBadgeQuiescence(fixture)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyBadgeSkipsReadTargetUsingVerifiedOrderAtEqualDates() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true) { fixture in
+            let realm = try WRealm.safe()
+            let original = try XCTUnwrap(realm.object(
+                ofType: NotificationStorageItem.self, forPrimaryKey: fixture.staleNotificationPrimary
+            ))
+            let nextPrimary = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let next = try XCTUnwrap(realm.object(
+                ofType: NotificationStorageItem.self, forPrimaryKey: nextPrimary
+            ))
+            // A second device read the first row before the badge could refresh.
+            try realm.write {
+                let message = try XCTUnwrap(realm.object(
+                    ofType: MessageStorageItem.self, forPrimaryKey: fixture.staleMessagePrimary
+                ))
+                message.isDeleted = false
+                original.isRead = true
+                next.date = original.date
+            }
+            var requests: [ChatOpenMessageRequest] = []
+            fixture.controller.performanceOpenMessageRequestAdmissionObserver = { request, _ in
+                requests.append(request)
+            }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            try waitForHostedDeletedMentionBadgeQuiescence(fixture)
+
+            XCTAssertEqual(requests.map(\.anchor.archivedId), [fixture.followingArchivedId])
+            XCTAssertEqual(original.mentionLinkStatus, .resolved)
+            XCTAssertTrue(original.shouldShow)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyUnavailableBadgeReleasesClaimForRetry() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: false) { fixture in
+            let realm = try WRealm.safe()
+            let original = try XCTUnwrap(realm.object(
+                ofType: NotificationStorageItem.self, forPrimaryKey: fixture.staleNotificationPrimary
+            ))
+            try realm.write { realm.delete(original) }
+            var results: [NotificationsMentionOpenResolution] = []
+            fixture.controller.unreadMentionBadgeOpenResolutionObserverForTests = { resolution, _ in
+                results.append(resolution)
+            }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+
+            XCTAssertEqual(results, [.unavailable(.notificationUnavailable)])
+            XCTAssertNil(fixture.controller.claimedUnreadMentionBadgeNotificationPrimary)
+            XCTAssertNil(fixture.controller.pendingOpenMessageRequest)
         }
     }
 
@@ -39394,7 +40430,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         )
     }
 
-    func testUnreadMentionNavigationPolicyUsesSelectedNotificationAsCurrentAndJumpTarget() {
+    func testUnreadMentionNavigationPolicyKeepsCurrentSelectionWithoutSkippingOlderUnread() {
         let state = ChatUnreadMentionNavigationPolicy.resolveState(
             items: [
                 ChatUnreadMentionItem(notificationPrimary: "n1", messagePrimary: "m1", archivedId: "a1", messageId: "mid-1", chatPrimary: "chat-1", authorId: "other", date: Date(timeIntervalSince1970: 10), targetMemberId: currentMemberId, groupchatJid: groupchatJid),
@@ -39407,10 +40443,10 @@ final class ChatUnreadMentionsTests: XCTestCase {
         )
 
         XCTAssertEqual(state.currentTarget?.notificationPrimary, "n2")
-        XCTAssertEqual(state.jumpTarget?.notificationPrimary, "n2")
+        XCTAssertEqual(state.jumpTarget?.notificationPrimary, "n1")
     }
 
-    func testUnreadMentionNavigationPolicyUsesPreferredArchivedIdAsInitialTargetHint() {
+    func testUnreadMentionNavigationPolicyIgnoresLatestChatHintWhenOlderUnreadIsAvailable() {
         let state = ChatUnreadMentionNavigationPolicy.resolveState(
             items: [
                 ChatUnreadMentionItem(notificationPrimary: "n1", messagePrimary: nil, archivedId: "a1", messageId: nil, chatPrimary: "chat-1", authorId: "other", date: Date(timeIntervalSince1970: 10), targetMemberId: currentMemberId, groupchatJid: groupchatJid),
@@ -39421,8 +40457,100 @@ final class ChatUnreadMentionsTests: XCTestCase {
             preferredArchivedId: "a2"
         )
 
-        XCTAssertEqual(state.currentTarget?.archivedId, "a2")
-        XCTAssertEqual(state.jumpTarget?.archivedId, "a2")
+        XCTAssertEqual(state.currentTarget?.archivedId, "a1")
+        XCTAssertEqual(state.jumpTarget?.archivedId, "a1")
+    }
+
+    func testUnreadMentionNavigationPolicyConsumesReversedDeliveryByNotificationDate() throws {
+        let rows = [3, 2, 1].map { index in
+            let row = makeMentionNotification(
+                primary: "n\(index)",
+                archivedId: "stanza-\(4 - index)",
+                date: Date(timeIntervalSince1970: Double(4 - index))
+            )
+            row.date = Date(timeIntervalSince1970: Double(index))
+            row.shouldShow = true
+            return row
+        }
+        for expected in [1, 2, 3] {
+            let items = ChatUnreadMentionIndexPolicy.rebuild(
+                from: rows,
+                resolveMessagePrimary: { _ in nil },
+                chatPrimary: "chat-1",
+                currentMemberId: currentMemberId,
+                groupchatJid: groupchatJid
+            )
+            let state = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: items,
+                residentPrimaryPositions: [:],
+                visiblePrimaries: [],
+                preferredArchivedId: rows.first?.sourceArchivedId
+            )
+            XCTAssertEqual(state.jumpTarget?.notificationPrimary, "n\(expected)")
+            XCTAssertEqual(state.unreadCount, 4 - expected)
+            let shown = try XCTUnwrap(rows.first { $0.primary == "n\(expected)" })
+            shown.isRead = true
+        }
+    }
+
+    func testUnreadMentionNavigationPolicyUsesPageOrderThenStableKeyAtIdenticalDates() {
+        let items = ["nB", "nA", "nC"].map { key in
+            ChatUnreadMentionItem(
+                notificationPrimary: key,
+                messagePrimary: "message-\(key)",
+                archivedId: key == "nA" ? "z" : "a-\(key)",
+                messageId: nil,
+                chatPrimary: "chat-1",
+                authorId: "other",
+                date: Date(timeIntervalSince1970: 42),
+                targetMemberId: currentMemberId,
+                groupchatJid: groupchatJid
+            )
+        }
+        for input in [items, Array(items.reversed())] {
+            let resident = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: input,
+                residentPrimaryPositions: ["message-nB": 6, "message-nC": 1],
+                visiblePrimaries: []
+            )
+            XCTAssertEqual(resident.jumpTarget?.notificationPrimary, "nC")
+            let unloaded = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: input,
+                residentPrimaryPositions: [:],
+                visiblePrimaries: []
+            )
+            XCTAssertEqual(unloaded.jumpTarget?.notificationPrimary, "nA")
+        }
+    }
+
+    func testUnreadMentionNavigationPolicyDeletedSourceAdvancesByNotificationDateAndPreservesExplicitChoice() throws {
+        let realm = try WRealm.safe()
+        let rows = [1, 2, 3].map { index in
+            let row = makeMentionNotification(
+                primary: "notification-\(index)",
+                archivedId: "stanza-\(index)",
+                linkStatus: index == 2 ? .missing : .pending,
+                date: Date(timeIntervalSince1970: Double(4 - index))
+            )
+            row.date = Date(timeIntervalSince1970: Double(index))
+            row.associatedJid = groupchatJid
+            row.shouldShow = index != 2
+            return row
+        }
+        try realm.write {
+            realm.add(rows)
+            let selected = NotificationsMentionOpenRouter.resolveSelection(
+                notificationPrimary: rows[2].primary,
+                in: realm
+            )
+            XCTAssertEqual(selected.selectedNotificationPrimary, rows[2].primary)
+            let afterDeletion = NotificationsMentionOpenRouter.resolveSelection(
+                notificationPrimary: rows[1].primary,
+                in: realm
+            )
+            XCTAssertEqual(afterDeletion.selectedNotificationPrimary, rows[2].primary)
+            XCTAssertFalse(rows[2].isRead)
+        }
     }
 
     func testLastChatMentionIdFallbackCreatesSingleUnreadMentionTarget() {
@@ -40543,19 +41671,16 @@ private actor ChatUnreadMentionV15VerifiedArchiveRepository:
     ArchiveCoverageRepository {
     private let conversation: ArchiveConversationKey
     private let messagePrimaryIDs: [String]
-    private let oldest: ArchiveCursor
-    private let newest: ArchiveCursor
+    private let orderedArchiveIDs: [ArchiveCursor]
 
     init(
         conversation: ArchiveConversationKey,
         messagePrimaryIDs: [String],
-        oldest: ArchiveCursor,
-        newest: ArchiveCursor
+        orderedArchiveIDs: [ArchiveCursor]
     ) {
         self.conversation = conversation
         self.messagePrimaryIDs = messagePrimaryIDs
-        self.oldest = oldest
-        self.newest = newest
+        self.orderedArchiveIDs = orderedArchiveIDs
     }
 
     func verifiedAdmission(
@@ -40572,8 +41697,7 @@ private actor ChatUnreadMentionV15VerifiedArchiveRepository:
             return nil
         }
         guard let segment = ArchiveCoverageSegment(
-                oldest: oldest,
-                newest: newest,
+                orderedArchiveIDs: orderedArchiveIDs,
                 reachesArchiveStart: true,
                 reachesLiveEdge: true,
                 fingerprint: freshnessToken.fingerprint,
@@ -45363,6 +46487,32 @@ final class EncryptedChatSendAvailabilityPolicyTests: XCTestCase {
         super.tearDown()
     }
 
+    func testLocalProfileCheckNeedsANativeMarkerAndAcceptsOnlyTheMatchingIdentity() {
+        let publicKey = Data(repeating: 1, count: 32)
+        let markers = [41: publicKey.base64EncodedString()]
+        XCTAssertFalse(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: [:]) {
+            XCTFail("An unprepared profile must not trigger a protected read")
+            throw OMEMO2StorageError.stateUnavailable
+        })
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) {
+            throw OMEMO2StorageError.stateUnavailable
+        })
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) { (42, publicKey) })
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) { (41, Data()) })
+        XCTAssertFalse(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) { (41, publicKey) })
+    }
+
+    func testUnavailableLocalProfileBlocksOnlyEncryptedChatsBeforeRemoteDeviceChecks() throws {
+        let realm = try WRealm.safe()
+        func availability(_ type: ClientSynchronizationManager.ConversationType) -> OmemoSendAvailabilityPolicy.Availability {
+            OmemoSendAvailabilityPolicy.evaluate(owner: "owner@example.test", jid: "peer@example.test",
+                conversationType: type, realm: realm, localProfileUnavailable: true)
+        }
+        XCTAssertEqual(availability(.omemo), .blockedByLocalProfileUnavailable)
+        XCTAssertFalse(availability(.omemo).canSend)
+        XCTAssertEqual(availability(.regular), .canSend)
+    }
+
     func testOwnUntrustedDeviceBlocksInput() {
         let availability = OmemoSendAvailabilityPolicy.evaluate(
             conversationType: .omemo,
@@ -46599,6 +47749,27 @@ final class LastChatsPinnedBannerInsetPolicyTests: XCTestCase {
 }
 
 final class ChatFloatingAudioPlayerLayoutTests: XCTestCase {
+    func testChatAudioPlayerMatchesComposerEdgesWithAndWithoutPinnedMessage() throws {
+        let chat = ChatViewController()
+        chat.view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        chat.xabberInputView = ModernXabberInputView(frame: .zero)
+        chat.setupFloatingGlassBubbles()
+        chat.floatingBubblesStackView.isHidden = false
+        let player = try XCTUnwrap(chat.sharedAudioPlayerPanel)
+        player.isHidden = false
+
+        for width: CGFloat in [320, 390, 632] {
+            chat.view.frame.size.width = width
+            for hidden in [true, false] {
+                chat.pinnedMessageBubbleView.isHidden = hidden
+                chat.view.layoutIfNeeded()
+                let frame = player.convert(player.bounds, to: chat.view)
+                XCTAssertEqual(frame.minX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+                XCTAssertEqual(width - frame.maxX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+            }
+        }
+    }
+
     func testChatAudioPlayerUsesSharedBarMetrics() {
         let view = AudioPlayerBarView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
 

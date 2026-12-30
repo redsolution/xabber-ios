@@ -4,6 +4,25 @@ import CoreLocation
 
 @MainActor
 final class TextMessageCellReuseTests: XCTestCase {
+    func testAvatarReusesMaskUntilAppearanceOrMaskChanges() throws {
+        let view = AvatarView()
+        let manager = AccountMasksManager.shared
+        let previous = String(manager.mask32pt.dropLast("_32pt".count))
+        defer { manager.update(mask: previous) }
+        manager.update(mask: "circle")
+        view.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let mask = try XCTUnwrap(view.mask)
+        view.frame.origin.y = 25
+        view.bounds.origin.x = 1
+        XCTAssertTrue(view.mask === mask)
+        manager.update(mask: "square")
+        view.frame.origin.y = 30
+        XCTAssertNil(view.mask)
+        manager.update(mask: "circle")
+        view.frame.origin.y = 35
+        XCTAssertNotNil(view.mask)
+    }
+
     func testEarlyLayoutForReplacementMessageIsAppliedWhenItsContentArrives() throws {
         let cell = makeCell(loader: FakeAvatarLoader())
         var old = makeMessage(primary: "old")
@@ -197,6 +216,65 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertFalse(oldHandle.matches(referencePrimary: "new-reference", button: newButton))
     }
 
+    func testOrdinaryMessageDoesNotAllocateGlassForAbsentKeyboard() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        configure(cell, with: makeMessage(primary: "plain"))
+        XCTAssertFalse(cell.botKeyboardGrid.subviews.contains { $0 is UIVisualEffectView })
+        cell.prepareForReuse()
+        var keyboard = makeMessage(primary: "keyboard")
+        keyboard.botKeyboardPreviewRows = [["Open"]]
+        configure(cell, with: keyboard)
+        let surface = try XCTUnwrap(cell.botKeyboardGrid.subviews.first { $0 is UIVisualEffectView })
+        cell.prepareForReuse()
+        configure(cell, with: keyboard)
+        XCTAssertTrue(cell.botKeyboardGrid.subviews.first { $0 is UIVisualEffectView } === surface)
+    }
+
+    func testEmptyAttachmentFramesStayZeroAfterMixedRowWithAuthor() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let message = makeMessage(primary: "content")
+        configure(cell, with: message)
+        let attributes = makeForwardAttributes(for: message)
+        attributes.authorInlineSize = CGSize(width: 120, height: 22)
+        attributes.forwardsContainerViewSize = .zero
+        attributes.contactsInlineViewSize = CGSize(width: 140, height: 48)
+        attributes.audioInlineViewSize = CGSize(width: 140, height: 44)
+        attributes.filesInlineViewSize = CGSize(width: 140, height: 32)
+        cell.apply(attributes)
+        XCTAssertEqual(cell.audiosView.frame.minY, 70)
+        XCTAssertEqual(cell.filesView.frame.minY, 114)
+        XCTAssertEqual(cell.labelContainer.frame.minY, 146)
+        attributes.contactsInlineViewSize = .zero
+        attributes.audioInlineViewSize = .zero
+        attributes.filesInlineViewSize = .zero
+        cell.apply(attributes)
+        XCTAssertEqual(cell.contactsView.frame, .zero)
+        XCTAssertEqual(cell.audiosView.frame, .zero)
+        XCTAssertEqual(cell.filesView.frame, .zero)
+        XCTAssertEqual(cell.forwardsContainer.frame, .zero)
+        XCTAssertEqual(cell.labelContainer.frame.minY, 22)
+    }
+
+    func testTextOnlyLayoutClearsMediaGeometryAndRestoresItWhenRebound() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let message = makeMessage(primary: "row")
+        configure(cell, with: message)
+        let media = makeForwardAttributes(for: message)
+        media.forwardsContainerViewSize = .zero
+        media.imagesInlineViewSize = CGSize(width: 120, height: 100)
+        cell.apply(media)
+        XCTAssertFalse(cell.imagesView.frame.isEmpty)
+        let text = makeForwardAttributes(for: message)
+        text.forwardsContainerViewSize = .zero
+        text.authorInlineSize = CGSize(width: 120, height: 22)
+        cell.apply(text)
+        XCTAssertEqual(cell.imagesView.frame, .zero)
+        XCTAssertEqual(cell.videosView.frame, .zero)
+        XCTAssertEqual(cell.locationsView.frame, .zero)
+        cell.apply(media)
+        XCTAssertFalse(cell.imagesView.frame.isEmpty)
+    }
+
     func testAttachmentReconfigurationReusesFileViewWhenIdentityMatches() throws {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)
@@ -227,6 +305,20 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertEqual(reusedView.sizeLabel.text, "2 KB")
     }
 
+    func testLiveEditRemovingLastAttachmentClearsViewsWithoutPrepareForReuse() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        cell.filesView.frame = CGRect(x: 0, y: 0, width: 220, height: 44)
+        let file = FileAttachment(primary: "file", url: URL(fileURLWithPath: "/tmp/example.pdf"),
+                                  size: 1024, name: "example.pdf", downloaded: true)
+        let attached = makeMessage(primary: "row", files: [file])
+        configure(cell, with: attached)
+        XCTAssertEqual(cell.filesView.views.count, 1)
+        configure(cell, with: makeMessage(primary: "row"))
+        XCTAssertTrue(cell.filesView.views.isEmpty)
+        configure(cell, with: attached)
+        XCTAssertEqual(cell.filesView.views.first?.primary, "file")
+    }
+
     func testPrepareForReuseRemovesFileViewBeforeNextRepresentation() throws {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)
@@ -255,6 +347,42 @@ final class TextMessageCellReuseTests: XCTestCase {
             )
         )
         XCTAssertFalse(cell.filesView.views.first === oldView)
+    }
+
+    func testTapsNearMixedTileEdgesUseTheGridCoordinatesIncludingForwardInsets() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let spy = KeyboardTapDelegateSpy()
+        let size = CGSize(width: 720, height: 1280)
+        let clip = VideoAttachment(primary: "clip", url: URL(fileURLWithPath: "/clip.mp4"),
+                                   size: size, duration: 10, downloaded: true, mediaIndex: 0)
+        let photo = ImageAttachment(primary: "photo", url: URL(fileURLWithPath: "/photo.jpg"),
+                                    size: size, mediaIndex: 1)
+        let forward = makeForward(primary: "quote", text: "caption")
+        forward.images = [photo]
+        forward.videos = [clip]
+        var message = makeMessage(primary: "album", images: [photo], videos: [clip])
+        message.forwards = [forward]
+        configure(cell, with: message, delegate: spy)
+        let context = ChatMessageLayoutContext(width: 390, contentSizeCategory: UIContentSizeCategory.large.rawValue,
+            localeIdentifier: "en_US", interfaceStyleRawValue: 1, messageStyle: "bubble",
+            cornerRadius: "16", avatarMode: "bottom")
+        let layout = ChatMessageLayoutCalculator.measure(message, context: context)
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        layout.apply(to: attributes)
+        attributes.frame = CGRect(origin: .zero, size: layout.cellSize)
+        cell.frame = attributes.frame
+        cell.apply(attributes)
+        let quoted = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+
+        for mosaic in [cell.mediaView, quoted.mediaView] {
+            let first = try XCTUnwrap(mosaic.videosView.views.first)
+            let point = first.convert(CGPoint(x: first.bounds.maxX - 1, y: first.bounds.midY), to: cell.messageContainerView)
+            XCTAssertTrue(cell.cellContentView(canHandle: point))
+            let second = try XCTUnwrap(mosaic.imagesView.views.first)
+            let center = second.convert(CGPoint(x: second.bounds.midX, y: second.bounds.midY), to: cell.messageContainerView)
+            XCTAssertTrue(cell.cellContentView(canHandle: center))
+        }
+        XCTAssertEqual(spy.openedMedia, ["album/clip", "album/photo", "quote/clip", "quote/photo"])
     }
 
     func testPrepareForReuseClearsInlineMediaViews() throws {
@@ -372,8 +500,13 @@ private final class KeyboardTapDelegateSpy: MessageCellDelegate {
     func didTapOnInitialFooterLabel(in cell: MessageCollectionViewCell) {}
     func isInSelection() -> Bool { false }
     func didTapOnFile(url: URL) {}
-    func didTapOnPhoto(message messagePrimary: String, urls: [URL], url: URL, referencePrimary: String, isSensitive: Bool) {}
-    func didTapOnVideo(message messagePrimary: String, url: URL?, referencePrimary: String, isSensitive: Bool) {}
+    var openedMedia: [String] = []
+    func didTapOnPhoto(message messagePrimary: String, urls: [URL], url: URL, referencePrimary: String, isSensitive: Bool) {
+        openedMedia.append("\(messagePrimary)/\(referencePrimary)")
+    }
+    func didTapOnVideo(message messagePrimary: String, url: URL?, referencePrimary: String, isSensitive: Bool) {
+        openedMedia.append("\(messagePrimary)/\(referencePrimary)")
+    }
     func didTapOnLocation(message messagePrimary: String, referencePrimary: String, coordinate: CLLocationCoordinate2D, address: String?, geoURI: String) {}
     func didTapOnContact(message messagePrimary: String, contact: ContactAttachment) {}
     func didTapOnAudio(_ audioView: InlineAudiosGridView.AudioView?, url: URL?) {}

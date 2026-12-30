@@ -267,17 +267,193 @@ final class AccountDeletionCleanupTests: XCTestCase {
         XCTAssertFalse(AccountDeletionUIActionClosePolicy.closeSoftFlag(hard: true))
     }
 
-    func testMultiAccountCredentialClearingPolicyIsPreserved() {
-        XCTAssertFalse(
-            AccountDeletionCredentialCleanupPolicy.shouldClearSharedKeychain(
-                supportsMultiaccounts: true
-            )
-        )
-        XCTAssertTrue(
-            AccountDeletionCredentialCleanupPolicy.shouldClearSharedKeychain(
-                supportsMultiaccounts: false
-            )
-        )
+    private final class DeletionReceipts: PasscodeSecretStorage {
+        var entries = [String: Data]()
+        var unavailable = false
+        func read(_ key: String) throws -> Data? {
+            if unavailable { throw PasscodeCredentialStore.Error.storageUnavailable }
+            return entries[key]
+        }
+        func write(_ data: Data, for key: String) throws {
+            if unavailable { throw PasscodeCredentialStore.Error.storageUnavailable }
+            entries[key] = data
+        }
+        func remove(_ key: String) throws { entries[key] = nil }
+    }
+
+    func testEmptyOrUnavailableAccountStoreDoesNotAuthorizeCredentialDeletion() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: "empty-\(UUID())"))
+        let receipts = DeletionReceipts()
+        receipts.unavailable = true
+        let journal = AccountCredentialDeletionJournal(store: receipts)
+        try journal.resume(in: realm, removeCredentials: { _ in XCTFail() }, clearLock: { XCTFail() })
+        XCTAssertEqual(AccountManager.shared.accountStorePresence(recoveringDeletions: true, openRealm: {
+            throw CocoaError(.fileReadNoPermission)
+        }), .unavailable)
+        let previous = Realm.Configuration.defaultConfiguration
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        // A read-only file cannot commit a receipt. Do not attempt to open it for recovery.
+        var invalid = Realm.Configuration(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("missing-\(UUID()).realm"))
+        invalid.readOnly = true
+        Realm.Configuration.defaultConfiguration = invalid
+        XCTAssertEqual(AccountManager.shared.accountStorePresence(recoveringDeletions: true), .unavailable)
+        let jid = "offline-\(UUID().uuidString.lowercased())@example.test"
+        let creation = AccountManager.shared.create(jid: jid, password: "fixture", nickname: nil, isFromRegister: false)
+        XCTAssertEqual(creation, .accountStoreUnavailable)
+        XCTAssertNil(AccountManager.shared.find(for: jid))
+    }
+
+    func testUncommittedLogoutPreservesAuthenticationAndOMEMOAndRejectsAnOldGeneration() throws {
+        try XCTSkipUnless(HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment))
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "rollback-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let account = AccountStorageItem()
+        let jid = "rollback-\(UUID().uuidString.lowercased())@example.test"
+        account.jid = jid
+        try realm.write { realm.add(account) }
+        let store = PasscodeKeychainStorage()
+        let credentials = CredentialsManager.shared
+        defer { try? store.remove(jid); try? credentials.removeOMEMO2State(for: jid) }
+        try store.write(Data([1]), for: jid)
+        try credentials.setOMEMO2State(Data([2]), for: jid)
+        let receipts = DeletionReceipts()
+        let journal = AccountCredentialDeletionJournal(store: receipts)
+        let generation = account.createdAt
+        XCTAssertThrowsError(try journal.commit(in: realm, jid: jid, createdAt: generation.addingTimeInterval(-1)) {
+            XCTFail("An old logout must not remove a newer account")
+        })
+        receipts.unavailable = true
+        var attempted = false
+        XCTAssertThrowsError(try journal.commit(in: realm, jid: jid, createdAt: generation) {
+            for step in AccountDeletionStorageCleanupStep.defaultSteps where step.kind == .account || step.kind == .omemo {
+                try step.perform(jid)
+            }
+            attempted = true
+        })
+        XCTAssertTrue(attempted)
+        XCTAssertFalse(account.isInvalidated)
+        XCTAssertTrue(realm.objects(PendingAccountCredentialDeletion.self).isEmpty)
+        XCTAssertEqual(try store.read(jid), Data([1]))
+        XCTAssertEqual(try credentials.getOMEMO2State(for: jid), Data([2]))
+    }
+
+    @MainActor
+    func testAccountManagerResumesOnlyCommittedCredentialDeletionOnNextLaunch() throws {
+        try XCTSkipUnless(HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment))
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "recovery-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let store = PasscodeKeychainStorage()
+        let credentials = CredentialsManager.shared
+        let jid = "old-\(UUID().uuidString.lowercased())@example.test"
+        let other = "kept-" + jid
+        let removed = AccountStorageItem()
+        removed.jid = jid
+        let retained = AccountStorageItem()
+        retained.jid = other
+        retained.enabled = false
+        try realm.write { realm.add([removed, retained]) }
+        defer {
+            for id in [jid, other] {
+                try? store.remove(id)
+                try? credentials.removeOMEMO2State(for: id)
+            }
+        }
+        for id in [jid, other] {
+            try store.write(Data([1]), for: id)
+            try credentials.setOMEMO2State(Data([2]), for: id)
+        }
+        let oldStorage = try XabberOMEMO2Storage(owner: jid)
+        let scheduled = ScheduledMessageListItem(scheduledId: "pending", deliverAt: Date(), status: .pending,
+            bodyPreview: "fixture", owner: jid, conversation: other, conversationType: .regular, messageXML: "<message/>")
+        let actions = ScheduledMessageActionJournal.shared
+        XCTAssertTrue(actions.begin(item: scheduled, action: .sendNow))
+        defer { actions.remove(item: scheduled) }
+        let otherNode = [jid, "xabberAccountToken"].prp()
+        try credentials.storePushCredentials(node: otherNode, jid: other, host: "example.test",
+            secret: "fixture", service: "push.example.test", jwt: "fixture")
+        defer { credentials.removePushCredentials(for: otherNode) }
+        try AccountCredentialDeletionJournal(store: store).commit(
+            in: realm, jid: jid, createdAt: removed.createdAt
+        ) { realm.delete(removed) }
+
+        XCTAssertNotNil(try store.read(jid))
+        XCTAssertNotNil(try credentials.getOMEMO2State(for: jid))
+        XCTAssertEqual(AccountManager.shared.accountStorePresence(recoveringDeletions: true), .hasAccounts)
+        XCTAssertNil(try store.read(jid))
+        XCTAssertNil(try credentials.getOMEMO2State(for: jid))
+        XCTAssertEqual(try store.read(other), Data([1]))
+        XCTAssertEqual(try credentials.getOMEMO2State(for: other), Data([2]))
+        XCTAssertNil(actions.record(for: scheduled))
+        XCTAssertThrowsError(try oldStorage.prepare(deviceID: 47, preKeyCount: 1))
+        XCTAssertNil(try credentials.getOMEMO2State(for: jid))
+        let replacement = try XabberOMEMO2Storage(owner: jid)
+        _ = try replacement.prepare(deviceID: 48, preKeyCount: 1)
+        XCTAssertThrowsError(try oldStorage.removeAllState())
+        XCTAssertEqual(try replacement.validatedLocalDeviceID(), 48)
+        XCTAssertEqual(try credentials.getPushCredentials(for: otherNode).jid, other)
+        XCTAssertTrue(realm.objects(PendingAccountCredentialDeletion.self).isEmpty)
+    }
+
+    func testInterruptedLogoutRetriesOnlyItsOwnerAndClearsLockOnlyForLastAccount() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: "retry-\(UUID())"))
+        let first = AccountStorageItem()
+        first.jid = "one@example.test"
+        let second = AccountStorageItem()
+        second.jid = "two@example.test"
+        second.enabled = false
+        try realm.write { realm.add([first, second]) }
+        let receipts = DeletionReceipts()
+        let journal = AccountCredentialDeletionJournal(store: receipts)
+        var removed: [String] = []
+        var clears = 0
+        try journal.commit(in: realm, jid: first.jid, createdAt: first.createdAt) { realm.delete(first) }
+        receipts.unavailable = true
+        XCTAssertThrowsError(try journal.resume(in: realm, removeCredentials: { _ in XCTFail() }, clearLock: { XCTFail() }))
+        receipts.unavailable = false
+        XCTAssertThrowsError(try journal.resume(in: realm, removeCredentials: { _ in
+            throw PasscodeCredentialStore.Error.storageUnavailable
+        }, clearLock: { XCTFail() }))
+        XCTAssertEqual(realm.objects(PendingAccountCredentialDeletion.self).count, 1)
+        let afterRestart = AccountCredentialDeletionJournal(store: receipts)
+        try afterRestart.resume(in: realm, removeCredentials: { removed.append($0) }, clearLock: { clears += 1 })
+        XCTAssertEqual(removed, ["one@example.test"])
+        XCTAssertEqual(clears, 0)
+        try journal.commit(in: realm, jid: second.jid, createdAt: second.createdAt) { realm.delete(second) }
+        for _ in 1...2 {
+            try afterRestart.resume(in: realm, removeCredentials: { removed.append($0) }, clearLock: { clears += 1 })
+        }
+        XCTAssertEqual(removed, ["one@example.test", "two@example.test"])
+        XCTAssertEqual(clears, 1)
+        XCTAssertTrue(receipts.entries.isEmpty)
+        XCTAssertTrue(realm.objects(PendingAccountCredentialDeletion.self).isEmpty)
+    }
+
+    func testRestoredRealmOrSameJIDReloginCannotReplayPreviousLogout() throws {
+        for rejoined in [false, true] {
+            let realm = try Realm(configuration: .init(inMemoryIdentifier: "rejoin-\(UUID())"))
+            let account = AccountStorageItem()
+            let jid = "rejoined@example.test"
+            account.jid = jid
+            try realm.write { realm.add(account) }
+            let receipts = DeletionReceipts()
+            let journal = AccountCredentialDeletionJournal(store: receipts)
+            try journal.commit(in: realm, jid: jid, createdAt: account.createdAt) { realm.delete(account) }
+            if rejoined {
+                let fresh = AccountStorageItem()
+                fresh.jid = jid
+                try realm.write { realm.add(fresh) }
+            } else {
+                receipts.entries = receipts.entries.mapValues { _ in Data(UUID().uuidString.utf8) }
+            }
+            try journal.resume(in: realm, removeCredentials: { _ in XCTFail() }, clearLock: { XCTFail() })
+            XCTAssertTrue(realm.objects(PendingAccountCredentialDeletion.self).isEmpty)
+            if !rejoined { XCTAssertEqual(receipts.entries.count, 1) }
+        }
     }
 
     func testApplicationLockSurvivesDeletionWhileStoredAccountRemains() {

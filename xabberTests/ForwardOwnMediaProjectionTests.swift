@@ -243,6 +243,97 @@ final class ForwardOwnMediaProjectionTests: XCTestCase {
         XCTAssertEqual(realm.objects(OutgoingMessageQueueItem.self).sorted(byKeyPath: "createdOrder").map(\.messagePrimary), ids)
     }
 
+    func testUploadedGroupCaptionRetainsExplicitRecipientsAndOffsetsAcrossRetry() throws {
+        let source = try persistSource(media: false)
+        let body = "😀 & @Anna"
+        let text = NSMutableAttributedString(string: body)
+        let entity = ComposerMentionEntity(memberId: "anna", nickname: "@Anna",
+            uri: "xmpp:\(peer)?members;id=anna", node: nil, jid: nil)
+        text.addAttribute(.composerMention, value: entity, range: NSRange(location: 5, length: 5))
+        let payload = ComposerMentionSerializer.payload(from: text)
+        let primary = try XCTUnwrap(makeManager().willSendMediaMessage(
+            [mediaReference()] + payload.references, to: peer, forwarded: [source], conversationType: .group,
+            body: body, legacyBody: body, groupMentionIntent: payload.groupMentionIntent, groupMentionSenderRole: .member
+        ))
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(row.groupMentionIntent, .members(["anna"]))
+        XCTAssertEqual(row.groupMentionSenderRole, .member)
+        for attempt in 0...2 {
+            if attempt > 0 { makeManager().retrySending(item: primary) }
+            let wire = try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm))
+            XCTAssertEqual(GroupMessageMentionsCodec.decode(from: wire), .members(["anna"]))
+            let mention = try XCTUnwrap(wire.elements(forName: "reference").first { getReferenceType($0) == "mention" })
+            let prefix = try XCTUnwrap(wire.body?.components(separatedBy: "@Anna").first)
+            XCTAssertEqual(mention.attributeIntegerValue(forName: "begin"), prefix.xmlEscaping(reverse: false).unicodeScalars.count)
+            XCTAssertEqual(row.references.first { $0.kind == .mention }?.range, NSRange(location: 5, length: 5))
+            XCTAssertEqual(admittedInlineForwardReferences(in: wire).count, 1)
+        }
+    }
+
+    func testOrdinaryAttachmentCaptionUsesDisplayRangesLocallyAndEscapedRangesOnEachSend() throws {
+        let body = "😀 & @Anna"
+        let text = NSMutableAttributedString(string: body)
+        text.addAttribute(.composerMention, value: ComposerMentionEntity(memberId: "anna", nickname: "@Anna",
+            uri: "xmpp:\(peer)?members;id=anna", node: nil, jid: nil), range: NSRange(location: 5, length: 5))
+        for uploading in [false, true] {
+            let payload = ComposerMentionSerializer.payload(from: text)
+            let file = mediaReference()
+            let manager = makeManager()
+            let primary: String
+            if uploading {
+                file.isUploaded = false
+                primary = try XCTUnwrap(manager.willSendMediaMessage(
+                    [file] + payload.references, to: peer, forwarded: [], conversationType: .group,
+                    body: body, legacyBody: body, groupMentionIntent: payload.groupMentionIntent, groupMentionSenderRole: .member))
+            } else {
+                let id = manager.sendSimpleMessage(body, to: peer, forwarded: [], conversationType: .group,
+                    references: [file] + payload.references, groupMentionIntent: payload.groupMentionIntent,
+                    groupMentionSenderRole: .member)
+                primary = MessageStorageItem.genPrimary(messageId: id, owner: owner)
+            }
+            let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+            for _ in 0...1 {
+                XCTAssertEqual(row.references.first { $0.kind == .mention }?.range, NSRange(location: 5, length: 5))
+                let wire = try XCTUnwrap(row.createReferences().first { getReferenceType($0) == "mention" })
+                XCTAssertEqual(wire.attributeIntegerValue(forName: "begin"), 8)
+                XCTAssertEqual(wire.attributeIntegerValue(forName: "end"), 13)
+                try realm.write { row.createLegacyBody() }
+            }
+        }
+    }
+
+    func testUploadAdmissionPersistsExplicitEveryoneBeforeStartingUpload() throws {
+        let repository = GroupRepository(realm: realm)
+        try repository.admitSnapshot(GroupSnapshot(jid: peer), membership: .both, memberID: "me",
+            owner: owner, groupJID: peer, members: [GroupMember(id: "me", role: .admin)])
+        let file = mediaReference()
+        file.isUploaded = false
+        let primary = try XCTUnwrap(makeManager().willSendMediaMessage(
+            [file], to: peer, forwarded: [], conversationType: .group, body: "@all", legacyBody: "@all",
+            groupMentionIntent: .all, groupMentionSenderRole: .admin, groupMentionAllCapabilityGranted: true
+        ))
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(row.state, .uploading)
+        XCTAssertEqual(row.groupMentionIntent, .all)
+        XCTAssertEqual(row.groupMentionSenderRole, .admin)
+        XCTAssertTrue(row.groupMentionAllCapabilityGranted)
+        XCTAssertNotNil(row.createMentionsElement())
+
+        try repository.replaceMembers([GroupMember(id: "me", role: .member)], owner: owner, groupJID: peer)
+        let manager = makeManager()
+        XCTAssertFalse(manager.processSender(item: primary))
+        XCTAssertEqual(row.state, .error)
+        XCTAssertEqual(row.messageError, ComposerMentionAllPolicy.permissionError)
+        manager.retrySending(item: primary)
+        XCTAssertEqual(row.state, .error)
+        XCTAssertEqual(row.body, "@all")
+        XCTAssertTrue(manager.sendSimpleMessage("@all", to: peer, forwarded: [], conversationType: .group,
+            groupMentionIntent: .all, groupMentionSenderRole: .admin).isEmpty)
+        XCTAssertNil(manager.willSendMediaMessage([mediaReference()], to: peer, forwarded: [],
+            conversationType: .group, body: "@all", legacyBody: "@all",
+            groupMentionIntent: .all, groupMentionSenderRole: .admin))
+    }
+
     func testUploadFinalizationKeepsWireMarkupAndRebasesLocalCaptionMarkup() throws {
         let source = try persistSource(media: false)
         let manager = makeManager()

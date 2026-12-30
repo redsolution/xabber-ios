@@ -1093,6 +1093,137 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         XCTAssertEqual(controller.messagesCollectionView.contentOffset.y, committedOffsetY, accuracy: 0.001)
     }
 
+    func testArchiveCommitChecksExactPrimaryOrderIncludingDuplicateRows() {
+        let a = makeDatasource(primary: "a")
+        let b = makeDatasource(primary: "b")
+        let original = ChatDatasourceSnapshot(items: [a, b])
+        XCTAssertTrue(original.hasSamePrimaryOrder(as: original))
+        XCTAssertTrue(original.hasSamePrimaryOrder(as: .init(items: [a, b])))
+        XCTAssertFalse(original.hasSamePrimaryOrder(as: .init(items: [b, a])))
+        XCTAssertFalse(original.hasSamePrimaryOrder(as: .init(items: [a])))
+        // Both indexes point at the same final occurrences.
+        let duplicate = ChatDatasourceSnapshot(items: [a, b, a, b])
+        XCTAssertTrue(duplicate.hasSamePrimaryOrder(as: .init(items: [a, b, a, b])))
+        XCTAssertFalse(duplicate.hasSamePrimaryOrder(as: .init(items: [b, a, a, b])))
+    }
+
+    func testPreparedScrollMetadataMatchesInstalledRowsAndExpiresAfterReplacement() throws {
+        let controller = makeController()
+        let rows = (0..<12).map { makeDatasource(primary: "scroll-\($0)") }
+        controller.datasource = rows
+        let expected = controller.scrollResidentMetadata
+        let prepared = ChatScrollResidentMetadata.prepare(rows, generation: expected.generation, session: nil)
+        XCTAssertEqual(prepared, expected)
+        var voiceRows = rows
+        let voice = AudioAttachment(primary: "local-voice-test", url: nil, size: 12, name: "voice",
+                                    duration: 1, downloaded: false, pcm: [0.2])
+        voiceRows[3].audios = [voice]
+        voiceRows[5].forwards = [MessageAttachment(
+            primary: "forward", author: "Peer", jid: jid, outgoing: false, textMessage: nil,
+            images: [], videos: [], files: [], audios: [voice],
+            timeMarker: NSAttributedString(string: ""), subforwards: []
+        )]
+        var resolved = [String]()
+        let lookup = ChatVoiceDescriptorLookup(owner: owner, jid: jid, conversationType: .regular)
+        let page = try XCTUnwrap(ChatArchivePageUpdate(previous: .init(items: rows),
+            generation: expected.generation, items: voiceRows, voiceDescriptors: { row in
+                resolved.append(row.primary)
+                return lookup.descriptors(in: row)
+            }))
+        XCTAssertEqual(resolved, ["scroll-3", "scroll-5"])
+        let visible = page.scrollMetadata.capture(indexPaths: [3, 5].map { IndexPath(item: 0, section: $0) })
+        let voices = visible.rows.flatMap(\.voiceDescriptors)
+        XCTAssertEqual(voices.map(\.containerMessagePrimary), ["scroll-3", "scroll-5"])
+        XCTAssertEqual(voices.map(\.pcm), [[0.2], [0.2]])
+        controller.pendingScrollMetadata = page.scrollMetadata
+        controller.datasource = voiceRows
+        XCTAssertEqual(controller.scrollResidentMetadata, page.scrollMetadata)
+        controller.datasource = []
+        XCTAssertEqual(controller.scrollResidentMetadata.residentRowCount, 0)
+    }
+
+    func testChatUsesFixedZeroSupplementarySizesWithoutPerSectionDelegateCalls() throws {
+        let controller = makeController()
+        let layout = try XCTUnwrap(controller.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)
+        XCTAssertEqual(layout.headerReferenceSize, .zero)
+        XCTAssertEqual(layout.footerReferenceSize, .zero)
+        XCTAssertFalse(layout.sectionFootersPinToVisibleBounds)
+        XCTAssertFalse(controller.responds(to: #selector(UICollectionViewDelegateFlowLayout.collectionView(_:layout:referenceSizeForHeaderInSection:))))
+        XCTAssertFalse(controller.responds(to: #selector(UICollectionViewDelegateFlowLayout.collectionView(_:layout:referenceSizeForFooterInSection:))))
+    }
+
+    func testArchiveBatchSizesAreScopedToTheCollectionUpdate() throws {
+        let controller = makeController()
+        let layout = try XCTUnwrap(controller.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)
+        let size = CGSize(width: 350, height: 123)
+        let path = IndexPath(item: 0, section: 0)
+        XCTAssertNil(layout.archiveBatchSize(at: path))
+        layout.withArchiveBatchSizes([size]) { activate in
+            XCTAssertNil(layout.archiveBatchSize(at: path))
+            activate()
+            XCTAssertEqual(layout.sizeForItem(at: path), size)
+            XCTAssertNil(layout.archiveBatchSize(at: IndexPath(item: 0, section: 1)))
+        }
+        XCTAssertNil(layout.archiveBatchSize(at: path))
+    }
+
+    func testArchivePageRefreshUsesOldIndexesForEditedRowsAndPreservesTrimmedOverlap() throws {
+        let old = (0..<8).map { makeDatasource(primary: "row-\($0)") }
+        var rows = [makeDatasource(primary: "older")] + Array(old.dropLast(2))
+        rows[3].kind = .attributedText(NSAttributedString(string: "changed"))
+        rows[4].kind = .attributedText(NSAttributedString(string: "row-3", attributes: [.underlineStyle: 1]))
+        let page = try XCTUnwrap(ChatArchivePageUpdate(previous: .init(items: old), generation: 1, items: rows))
+        XCTAssertEqual(page.deletes, IndexSet([6, 7]))
+        XCTAssertEqual(page.inserts, IndexSet(integer: 0))
+        XCTAssertEqual(page.reloads, IndexSet([2, 3]))
+        rows.swapAt(1, 2)
+        XCTAssertNil(ChatArchivePageUpdate(previous: .init(items: old), generation: 1, items: rows))
+        XCTAssertNil(ChatArchivePageUpdate(previous: .init(items: old), generation: 1, items: old + [old[0]]))
+    }
+
+    func testStalePagePlanDoesNotSkipCurrentArchiveContent() throws {
+        let controller = makeController()
+        let rows = (0..<12).map { makeDatasource(primary: "row-\($0)") }
+        controller.applyChatDatasource(rows, mode: .fullReload(), animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        let stale = ChatArchivePageUpdate(previous: controller.datasourceSnapshot,
+                                          generation: controller.scrollResidentMetadataGeneration, items: rows)
+        controller.rebuildScrollResidentMetadata()
+        controller.scrollFrameOperationCounter.reset()
+        controller.applyChatDatasource(rows, mode: .targetedDiff, animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine,
+                                       presentationCommitMode: .atomicInitialFrame, archiveUpdate: stale,
+                                       transactionCommitAuthorization: { true })
+        XCTAssertEqual(controller.scrollFrameOperationCounter.snapshot()[.reloads], 1)
+    }
+
+    func testAtomicArchiveRefreshCommitsIdenticalRowsWithoutReloadingVisibleCells() throws {
+        let controller = makeController()
+        let rows = (0..<81).map { makeDatasource(primary: "row-\($0)") }
+        controller.applyChatDatasource(rows, mode: .fullReload(), animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        let collection = controller.messagesCollectionView
+        collection.layoutIfNeeded()
+        let path = try XCTUnwrap(collection.indexPathsForVisibleItems.first)
+        let cell = try XCTUnwrap(collection.cellForItem(at: path))
+        let offset = collection.contentOffset
+        controller.scrollFrameOperationCounter.reset()
+        var result: ChatViewportTransactionResult?
+        controller.applyChatDatasource(rows, mode: .targetedDiff, animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine,
+                                       presentationCommitMode: .atomicInitialFrame,
+                                       archiveUpdate: ChatArchivePageUpdate(
+                                           previous: controller.datasourceSnapshot,
+                                           generation: controller.scrollResidentMetadataGeneration, items: rows),
+                                       transactionCommitAuthorization: { true },
+                                       transactionCompletion: { result = $0 })
+
+        guard case .committed = result else { return XCTFail("Missing archive receipt") }
+        XCTAssertEqual(controller.scrollFrameOperationCounter.snapshot()[.reloads], 0)
+        XCTAssertIdentical(collection.cellForItem(at: path), cell)
+        XCTAssertEqual(collection.contentOffset, offset)
+    }
+
     func testArchiveEngineStyleAtomicPrependFullReloadCommitsWithoutDelayedAnchorDrift() throws {
         let controller = makeController()
         let initialItems = (67..<140).map { makeDatasource(primary: "m\($0)") }
@@ -1119,6 +1250,7 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         )
         var result: ChatViewportTransactionResult?
 
+        controller.scrollFrameOperationCounter.reset()
         controller.applyChatDatasource(
             expandedItems,
             mode: .fullReload(keepOffset: false),
@@ -1130,6 +1262,8 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
             restoreAnchor: anchor,
             presentationOwner: .archiveEngine,
             presentationCommitMode: .atomicInitialFrame,
+            archiveUpdate: ChatArchivePageUpdate(previous: controller.datasourceSnapshot,
+                generation: controller.scrollResidentMetadataGeneration, items: expandedItems),
             transactionCommitAuthorization: { true },
             transactionCompletion: { result = $0 }
         )
@@ -1137,6 +1271,7 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         guard case .committed(let diagnostics) = result else {
             return XCTFail("Expected atomic prepend transaction to commit")
         }
+        XCTAssertEqual(controller.scrollFrameOperationCounter.snapshot()[.reloads], 0)
         XCTAssertEqual(try viewportY(for: anchorPrimary, in: controller), viewportRelativeMinY, accuracy: 1)
         XCTAssertEqual(diagnostics.forcedLayoutCount, 1)
         XCTAssertLessThanOrEqual(diagnostics.programmaticOffsetMutationCount, 1)
@@ -1374,6 +1509,151 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         )
         let visibleMaxY = frame.maxY - controller.messagesCollectionView.contentOffset.y
         XCTAssertLessThanOrEqual(visibleMaxY, controller.xabberInputView.frame.minY + 1)
+    }
+
+    private func mentionRequest(_ primary: String) -> ChatOpenMessageRequest {
+        ChatOpenMessageRequest(chatJid: jid, owner: owner, conversationType: .group,
+            anchor: ChatMessageAnchorRef(messagePrimary: primary, archivedId: primary, messageId: primary,
+                authorId: nil, bodyFingerprint: nil, sourceDate: nil),
+            highlight: true, markReadOnVisible: false, source: .mentionNotification)
+    }
+
+    @MainActor
+    func testMentionHighlightWaitsForPositionAndCellAndExpiresOnlyTheCurrentTarget() throws {
+        let chat = makeController()
+        chat.conversationType = .group
+        chat.showSkeletonObserver.accept(false)
+        chat.datasource = ["first", "second"].map { makeDatasource(primary: $0) }
+        chat.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: chat.datasource)
+        let first = MessageContentCell(frame: CGRect(x: 0, y: 0, width: 390, height: 66))
+        let second = MessageContentCell(frame: first.frame)
+        var realized = false
+        chat.transientMessageHighlightCellProviderForTests = { path in
+            guard realized else { return nil }
+            return path.section == 0 ? first : second
+        }
+        var position: ((Bool) -> Void)?
+        chat.loadedAnchorPositioningDriverForTests = { position = $0 }
+        var timers: [() -> Void] = []
+        var announcements: [String] = []
+        chat.mentionHighlightSchedulerForTests = { seconds, action in
+            XCTAssertEqual(seconds, 2)
+            timers.append(action)
+        }
+        chat.mentionHighlightReduceMotionForTests = true
+        chat.mentionHighlightAnnouncementForTests = { announcements.append($0) }
+        chat.queueOpenMessageRequest(mentionRequest("first"))
+        XCTAssertTrue(timers.isEmpty)
+        try XCTUnwrap(position)(true)
+        XCTAssertTrue(timers.isEmpty)
+        realized = true
+        chat.reconcileMentionHighlight()
+        XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: first), "first")
+        XCTAssertFalse(first.isSelected())
+        XCTAssertEqual(timers.count, 1)
+        XCTAssertEqual(announcements, [L10n.text("chat_mention__found", fallback: "Mention found")])
+        XCTAssertNil(first.contentView.subviews.last?.layer.animationKeys())
+        position = nil
+        chat.loadedAnchorPositioningDriverForTests = { position = $0 }
+        chat.queueOpenMessageRequest(mentionRequest("second"))
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: first))
+        try XCTUnwrap(position)(true)
+        XCTAssertEqual(timers.count, 2)
+        try XCTUnwrap(timers.first)()
+        XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: second), "second")
+        chat.reconcileMentionHighlight()
+        XCTAssertEqual(announcements.count, 2)
+        try XCTUnwrap(timers.last)()
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: second))
+    }
+
+    @MainActor
+    func testMentionArchiveHighlightClearsOnRemovalAndDisappearanceAndCancellationNeverReads() throws {
+        let chat = makeController()
+        chat.conversationType = .group
+        chat.showSkeletonObserver.accept(false)
+        let cell = MessageContentCell(frame: CGRect(x: 0, y: 0, width: 390, height: 66))
+        chat.transientMessageHighlightCellProviderForTests = { _ in cell }
+        let request = mentionRequest("archive")
+        func commit() {
+            chat.datasource = [makeDatasource(primary: "archive")]
+            chat.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: chat.datasource)
+            chat.pendingOpenMessageRequest = request
+            XCTAssertTrue(chat.finishCommittedInitialTargetFirstFramePositioningIfNeeded(
+                request: request, positionedPrimary: "archive"))
+            XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: cell), "archive")
+            XCTAssertFalse(cell.isSelected())
+        }
+        commit()
+        chat.datasource = []
+        chat.datasourceSnapshot = .empty
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+        commit()
+        chat.isPreparingStackedNavigationPresentation = true
+        chat.cancelStackedNavigationPresentationPreparation()
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+        chat.isStackedNavigationPresentationPreparationCancelled = false
+        commit()
+        chat.cancelActiveAnchorExecutionForLifecycle()
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+        var completed: ((Bool) -> Void)?
+        var reads = 0
+        chat.mentionReadOnVisibleSchedulingObserverForTests = { _ in reads += 1 }
+        chat.loadedAnchorPositioningDriverForTests = { completed = $0 }
+        chat.queueOpenMessageRequest(request)
+        chat.cancelActiveAnchorExecutionForLifecycle()
+        try XCTUnwrap(completed)(true)
+        XCTAssertEqual(reads, 0)
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+    }
+
+    @MainActor
+    func testMentionJumpCentersBetweenHeaderAndComposerWhileKeyboardRemainsOpen() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.windows.first(where: \.isKeyWindow)
+        let chat = makeController()
+        chat.conversationType = .group
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = chat
+        window.makeKeyAndVisible()
+        // The simulator may have a hardware keyboard paired. Present a local
+        // input view through UIKit so the composer still gets a real keyboard
+        // layout guide, without changing the developer's simulator settings.
+        let keyboardView = UIInputView(frame: CGRect(x: 0, y: 0, width: window.bounds.width, height: 280),
+                                       inputViewStyle: .keyboard)
+        keyboardView.allowsSelfSizing = true
+        keyboardView.heightAnchor.constraint(equalToConstant: 280).isActive = true
+        chat.xabberInputView.textField.inputView = keyboardView
+        defer {
+            chat.xabberInputView.textField.resignFirstResponder()
+            chat.xabberInputView.textField.inputView = nil
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+        XCTAssertTrue(chat.xabberInputView.textField.becomeFirstResponder())
+        let keyboard = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                chat.xabberInputView.textField.isFirstResponder && keyboardView.window != nil &&
+                    chat.currentChatKeyboardVisibleHeight > 100
+            }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [keyboard], timeout: 4)
+        chat.showSkeletonObserver.accept(false)
+        chat.applyChatDatasource((0..<80).map { makeDatasource(primary: "keyboard-\($0)") },
+            mode: .fullReload(), animated: false, suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        chat.view.layoutIfNeeded()
+        chat.queueOpenMessageRequest(mentionRequest("keyboard-40"))
+        let collection = chat.messagesCollectionView
+        let path = IndexPath(item: 0, section: 40)
+        let cell = try XCTUnwrap(collection.cellForItem(at: path) as? MessageContentCell)
+        let viewport = collection.bounds.inset(by: chat.skeletonViewportInsets)
+        XCTAssertGreaterThan(chat.skeletonViewportInsets.bottom, 100)
+        XCTAssertEqual(cell.frame.midY, viewport.midY, accuracy: 1)
+        XCTAssertTrue(chat.xabberInputView.textField.isFirstResponder)
+        XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: cell), "keyboard-40")
     }
 
     func testComposerFrameRepairsMissingKeyboardInsetOnIPad() {

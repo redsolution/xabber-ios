@@ -371,9 +371,12 @@ Los servidores de terceros pueden tener requisitos de complejidad diferentes.","
 
 第三方服务器可能有不同的密码复杂度要求。"
 channel_group_chat_title,Groups,Группы,Groupes,Grupos,مجموعة الدردشة,群组聊天
+chat__accessibility__loading_mention,Loading mention,Загрузка упоминания,Chargement de la mention,Cargando mención,جارٍ تحميل الإشارة,正在加载提及
 chat__accessibility__unread_mentions,Unread mentions,Непрочитанные упоминания,Mentions non lues,Menciones no leídas,الإشارات غير المقروءة,未读提及
 chat__attachment__fallback_file,file,файл,fichier,archivo,ملف,文件
 chat__body__forward_content_unavailable,[Forward content unavailable],[Содержимое пересылки недоступно],[Contenu transféré indisponible],[Contenido reenviado no disponible],[محتوى إعادة التوجيه غير متاح],[转发内容不可用]
+chat__code__copied,Copied,Скопировано,Copié,Copiado,تم النسخ,已复制
+chat__code__title,Code,Код,Code,Código,شفرة,代码
 chat__contact_attachment__type_contact,Contact,Контакт,Contact,Contacto,جهة اتصال,联系人
 chat__contact_attachment__type_group,Group,Группа,Groupe,Grupo,مجموعة,群组
 chat__contact_attachment__type_incognito_group,Incognito group,Инкогнито-группа,Groupe incognito,Grupo de incógnito,مجموعة متخفية,隐身群组
@@ -393,6 +396,7 @@ chat__input__search_encrypted_messages,Search encrypted messages,Поиск за
 chat__input__search_non_encrypted_messages,Search non-encrypted messages,Поиск незашифрованных сообщений,Rechercher dans les messages non chiffrés,Buscar mensajes sin cifrar,البحث في الرسائل غير المشفّرة,搜索未加密消息
 chat__input__update_signature,Update signature,Обновить подпись,Mettre à jour la signature,Actualizar firma,تحديث التوقيع,更新签名
 chat__link_mismatch_warning,"The link text looks like an address (%1$@), but the link opens a different site (%2$@).","Текст ссылки выглядит как адрес (%1$@), но ссылка открывает другой сайт (%2$@).","Le texte du lien ressemble à une adresse (%1$@), mais le lien ouvre un autre site (%2$@).","El texto del enlace parece una dirección (%1$@), pero el enlace abre un sitio distinto (%2$@).",يبدو نص الرابط كعنوان (%1$@)، لكن الرابط يفتح موقعًا مختلفًا (%2$@).,链接文本看似地址（%1$@），但链接实际打开的是另一个网站（%2$@）。
+chat__message_action__copy_markdown,Copy Markdown,Копировать Markdown,Copier le Markdown,Copiar Markdown,نسخ Markdown,复制 Markdown
 chat__message_action__manage_cloud_storage,Manage Cloud Storage,Управление Cloud Storage,Gérer Cloud Storage,Gestionar Cloud Storage,إدارة Cloud Storage,管理 Cloud Storage
 chat__message_action__message_sending_error,Message sending error,Ошибка отправки сообщения,Erreur d’envoi du message,Error al enviar el mensaje,خطأ في إرسال الرسالة,消息发送失败
 chat__message_action__resend,Resend,Переотправить,Renvoyer,Reenviar,إعادة الإرسال,重新发送
@@ -415,6 +419,7 @@ chat__self_destruct_timer__minutes_count,"{""one"":""%lld minute"",""other"":""%
 chat__self_destruct_timer__off,Off,Выключено,Désactivé,Desactivado,متوقف,关闭
 chat__self_destruct_timer__seconds_count,"{""one"":""%lld second"",""other"":""%lld seconds""}","{""few"":""%lld секунды"",""many"":""%lld секунд"",""one"":""%lld секунда"",""other"":""%lld секунды""}","{""one"":""%lld seconde"",""other"":""%lld secondes""}","{""one"":""%lld segundo"",""other"":""%lld segundos""}","{""few"":""%lld ثوانٍ"",""many"":""%lld ثانية"",""one"":""%lld ثانية"",""other"":""%lld ثانية"",""two"":""%lld ثانيتان"",""zero"":""%lld ثانية""}","{""other"":""%lld 秒""}"
 chat__signature__update_signature,Update signature,Обновить подпись,Mettre à jour la signature,Actualizar firma,تحديث التوقيع,更新签名
+chat__spoiler__reveal,Reveal spoiler,Раскрыть спойлер,Afficher le texte masqué,Mostrar spoiler,كشف النص المخفي,显示隐藏内容
 chat__stickers__add_packs,Add sticker packs,Добавить наборы,Ajouter des packs,Añadir packs,إضافة حزم ملصقات,添加贴纸包
 chat__stickers__collapse,Hide sticker panel,Свернуть панель стикеров,Masquer le panneau d’autocollants,Ocultar panel de stickers,إخفاء لوحة الملصقات,隐藏贴纸面板
 chat__stickers__install,Install,Установить,Installer,Instalar,تثبيت,安装
@@ -575,6 +580,10 @@ chat_list__preview__decrypt_failed,Failed to decrypt,Не удалось рас�
 chat_list__preview__encrypted_message,Encrypted message,Зашифрованное сообщение,Message chiffré,Mensaje cifrado,رسالة مشفّرة,加密消息
 chat_list__preview__message,Message,Сообщение,Message,Mensaje,رسالة,消息
 chat_list__preview__system_message,System message,Системное сообщение,Message système,Mensaje del sistema,رسالة نظام,系统消息
+chat_mention__all_forbidden,Only group owners and admins can mention everyone. Remove the mention to send.,"Упомянуть всех могут только владелец и администраторы группы. Удалите упоминание, чтобы отправить сообщение.",Seuls les propriétaires et administrateurs du groupe peuvent mentionner tout le monde. Retirez la mention pour envoyer le message.,Solo los propietarios y administradores del grupo pueden mencionar a todos. Quita la mención para enviar.,يمكن للمالكين والمشرفين فقط الإشارة إلى الجميع. احذف الإشارة للإرسال.,只有群主和管理员可以提及全体成员。请移除该提及后再发送。
+chat_mention__all_members,All members,Все участники,Tous les membres,Todos los miembros,جميع الأعضاء,全体成员
+chat_mention__found,Mention found,Упоминание найдено,Mention trouvée,Mención encontrada,تم العثور على الإشارة,已找到提及
+chat_message__action_mention,Mention,Упомянуть,Mentionner,Mencionar,إشارة,提及
 chat_message_attached_files,%@ attached files,%@ прикреплённых файлов,%@ fichiers joints,%@ archivos adjuntos,%@ ملفات مرفقة,已附加 %@ 个文件
 chat_message_attached_images,%@ attached images,%@ прикреплённых изображений,%@ images jointes,%@ imágenes adjuntas,%@ صور مرفقة,已附加 %@ 张图片
 chat_message_call,Call,Вызов,Appeler,Llamar,اتصال,呼叫
@@ -3847,21 +3856,44 @@ notification_settings__title__messages,Messages,Сообщения,Messages,Mens
 notification_settings__title__open_ios_notification_settings,Open iOS Notification Settings,Открыть настройки уведомлений iOS,Ouvrir les réglages de notifications iOS,Abrir los ajustes de notificaciones de iOS,فتح إعدادات إشعارات iOS,打开 iOS 通知设置
 notification_settings__title__show_banners_in_chats,Show Banners in Chats,Показывать баннеры в чатах,Bannières dans les chats,Mostrar banners en los chats,إظهار اللافتات في الدردشات,在聊天中显示横幅
 notification_settings__title__subscription_requests,Subscription Requests,Запросы на подписку,Demandes d’abonnement,Solicitudes de suscripción,طلبات الاشتراك,订阅请求
+notifications__archive_all_devices,Delete on my devices,Удалить на моих устройствах,Supprimer sur mes appareils,Eliminar en mis dispositivos,حذف من أجهزتي,从我的设备上删除
+notifications__archive_choice,Remove notifications (%@)? Chat messages will stay.,Удалить уведомления (%@)? Сообщения в чатах сохранятся.,Supprimer les notifications (%@) ? Les messages seront conservés.,¿Eliminar notificaciones (%@)? Los mensajes se conservarán.,حذف الإشعارات (%@)؟ ستبقى رسائل المحادثة.,删除通知（%@）？聊天消息将保留。
+notifications__archive_local,Delete on this device only,Удалить только на этом устройстве,Supprimer sur cet appareil uniquement,Eliminar solo en este dispositivo,حذف من هذا الجهاز فقط,仅从此设备删除
+notifications__archive_unconfirmed,Deletion on your devices was not confirmed (%@).,Удаление уведомлений на ваших устройствах не подтверждено (%@).,Suppression sur vos appareils non confirmée (%@).,No se confirmó la eliminación en tus dispositivos (%@).,لم يتم تأكيد الحذف على أجهزتك (%@).,尚未确认从您的设备上删除（%@）。
+notifications__calendar__count,"{""one"":""%lld notification"",""other"":""%lld notifications""}","{""few"":""%lld уведомления"",""many"":""%lld уведомлений"",""one"":""%lld уведомление"",""other"":""%lld уведомления""}","{""one"":""%lld notification"",""other"":""%lld notifications""}","{""one"":""%lld notificación"",""other"":""%lld notificaciones""}","{""few"":""%lld إشعارات"",""many"":""%lld إشعارًا"",""one"":""%lld إشعار"",""other"":""%lld إشعار"",""two"":""%lld إشعاران"",""zero"":""%lld إشعارات""}","{""other"":""%lld 条通知""}"
 notifications__category__information,Information,Информация,Informations,Información,المعلومات,信息
 notifications__category__information_description,"Updates, tips, and system messages from server operators and various contacts to keep you informed about features, maintenance, and app-related news.","Обновления, советы и системные сообщения от операторов серверов и контактов о функциях, обслуживании и новостях приложения.","Mises à jour, conseils et messages système des opérateurs de serveur et de différents contacts concernant les fonctionnalités, la maintenance et l’actualité de l’application.","Actualizaciones, consejos y mensajes del sistema de operadores del servidor y distintos contactos sobre funciones, mantenimiento y novedades de la app.",تحديثات ونصائح ورسائل نظام من مشغلي الخوادم وجهات اتصال مختلفة لإبقائك على اطلاع بالميزات والصيانة وأخبار التطبيق.,来自服务器运营方和各个联系人的更新、提示及系统消息，让你及时了解功能、维护和应用相关新闻。
 notifications__category__mentions,Mentions,Упоминания,Mentions,Menciones,الإشارات,提及
 notifications__category__mentions_description,"Alerts when you are tagged in conversations, helping you stay aware of relevant discussions.",Оповещения о ваших упоминаниях в беседах помогают не пропускать важные обсуждения.,Alertes lorsque vous êtes mentionné dans des conversations afin de suivre les discussions pertinentes.,Alertas cuando te mencionan en conversaciones para que estés al tanto de las discusiones relevantes.,تنبيهات عند الإشارة إليك في المحادثات لمساعدتك على متابعة النقاشات المهمة.,当你在对话中被提及时发出提醒，帮助你及时关注相关讨论。
 notifications__category__security,Security,Безопасность,Sécurité,Seguridad,الأمان,安全
 notifications__category__security_description,"Notifications about new logins, device changes, and activity on your account.","Уведомления о новых входах, изменениях устройств и активности вашей учётной записи.","Notifications concernant les nouvelles connexions, les changements d’appareil et l’activité de votre compte.","Notificaciones sobre nuevos inicios de sesión, cambios de dispositivos y actividad en tu cuenta.",إشعارات بشأن عمليات تسجيل الدخول الجديدة وتغييرات الأجهزة والنشاط في حسابك.,有关新登录、设备变更和账户活动的通知。
+notifications__copy__changed,Text changed or is unavailable. Select it again.,Текст изменился или недоступен. Выделите его заново.,Le texte a changé ou n’est plus disponible. Sélectionnez-le à nouveau.,El texto cambió o ya no está disponible. Vuelve a seleccionarlo.,تغيّر النص أو لم يعد متاحًا. حدّده مجددًا.,文本已更改或不可用。请重新选择。
+notifications__copy__select_text,Select text,Выделить текст,Sélectionner le texte,Seleccionar texto,تحديد النص,选择文本
+notifications__delete_selection_failed,Couldn’t remove notifications (%@). Try again when online.,Не удалось удалить уведомления (%@). Проверьте подключение и повторите попытку.,Échec de la suppression des notifications (%@). Réessayez en ligne.,No se pudieron eliminar notificaciones (%@). Reintenta con conexión.,تعذّر حذف إشعارات (%@). أعد المحاولة عند الاتصال بالإنترنت.,未能删除通知（%@）。请联网后重试。
+notifications__delete_selection_local,Remove selected notifications (%@) from this device only? Chat messages will stay.,Удалить выбранные уведомления (%@) только с этого устройства? Сообщения в чатах сохранятся.,Supprimer les notifications sélectionnées (%@) sur cet appareil uniquement ? Les messages resteront.,¿Eliminar las notificaciones seleccionadas (%@) solo de este dispositivo? Los mensajes se conservarán.,هل تريد حذف الإشعارات المحددة (%@) من هذا الجهاز فقط؟ ستبقى رسائل الدردشة.,仅从此设备删除所选通知（%@）？聊天消息将保留。
+notifications__filter__account_count,%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@)
+notifications__filter__account_unread,Unread notifications (%@),Непрочитанные уведомления (%@),Notifications non lues (%@),Notificaciones sin leer (%@),الإشعارات غير المقروءة (%@),未读通知 (%@)
 notifications__filter__accounts,Accounts,Учётные записи,Comptes,Cuentas,الحسابات,账户
 notifications__filter__all,All,Все,Tout,Todo,الكل,全部
 notifications__filter__unread_accessibility_label,Unread notifications filter,Фильтр непрочитанных уведомлений,Filtre des notifications non lues,Filtro de notificaciones no leídas,عامل تصفية الإشعارات غير المقروءة,未读通知筛选器
 notifications__item__information_from_format,Information from %@,Информация от %@,Informations de %@,Información de %@,معلومات من %@,来自 %@ 的信息
 notifications__item__mentioned_you_format,%@ mentioned you,%@ упоминает вас,%@ vous a mentionné,%@ te mencionó,أشار إليك %@,%@ 提到了你
 notifications__item__new_login_format,New login to server %@,Новый вход на сервер %@,Nouvelle connexion au serveur %@,Nuevo inicio de sesión en el servidor %@,تسجيل دخول جديد إلى الخادم %@,新登录到服务器 %@
+notifications__mention__collapse,Show less,Свернуть,Afficher moins,Ver menos,عرض أقل,收起
+notifications__mention__expand,Show more,Развернуть,Afficher plus,Ver más,عرض المزيد,展开
+notifications__mention__incomplete,Only part of this message is available,Доступна только часть сообщения,Seule une partie de ce message est disponible,Solo está disponible una parte de este mensaje,لا يتوفر سوى جزء من هذه الرسالة,仅可查看此消息的部分内容
+notifications__mention__load,Load message,Загрузить сообщение,Charger le message,Cargar mensaje,تحميل الرسالة,加载消息
+notifications__mention__load_retry,Retry loading message,Повторить загрузку сообщения,Réessayer de charger le message,Reintentar cargar el mensaje,إعادة محاولة تحميل الرسالة,重新加载消息
+notifications__mention__not_loaded,Message not loaded yet,Сообщение ещё не загружено,Message pas encore chargé,Mensaje aún sin cargar,لم تُحمّل الرسالة بعد,消息尚未加载
+notifications__mention__title_format,%1$@ mentioned you in %2$@,%1$@ упоминает вас в группе «%2$@»,%1$@ vous a mentionné dans %2$@,%1$@ te mencionó en %2$@,أشار إليك %1$@ في %2$@,%1$@ 在 %2$@ 中提到了你
 notifications__mention__unavailable_toast,Original mention is unavailable,Исходное упоминание недоступно,La mention d’origine est indisponible,La mención original no está disponible,الإشارة الأصلية غير متاحة,原始提及不可用
+notifications__mention__unknown_author,Unknown author,Неизвестный автор,Auteur inconnu,Autor desconocido,كاتب غير معروف,未知作者
+notifications__mention__unknown_group,Unknown group,Неизвестная группа,Groupe inconnu,Grupo desconocido,مجموعة غير معروفة,未知群组
 notifications__overview__description,"Manage security alerts, information updates, mentions, and other notifications.","Управляйте оповещениями безопасности, информационными обновлениями, упоминаниями и другими уведомлениями.","Gérez les alertes de sécurité, les informations, les mentions et les autres notifications.","Gestiona alertas de seguridad, novedades informativas, menciones y otras notificaciones.",أدِر تنبيهات الأمان والتحديثات المعلوماتية والإشارات والإشعارات الأخرى.,管理安全提醒、信息更新、提及和其他通知。
 notifications__screen__title,Notifications,Уведомления,Notifications,Notificaciones,الإشعارات,通知
+notifications__search__retry,Couldn’t load the notification. Check your connection and try again.,Не удалось загрузить уведомление. Проверьте подключение и повторите попытку.,Impossible de charger la notification. Vérifiez votre connexion et réessayez.,No se pudo cargar la notificación. Comprueba tu conexión e inténtalo de nuevo.,تعذر تحميل الإشعار. تحقق من اتصالك وحاول مرة أخرى.,无法加载通知。请检查网络连接并重试。
+notifications__search__unavailable,Notification unavailable,Уведомление недоступно,Notification indisponible,Notificación no disponible,الإشعار غير متاح,通知不可用
+notifications__selection_count,Selected (%@),Выбрано %@,Sélection (%@),Selección (%@),عدد المحدد %@,已选 %@
 notifications_empty_info_subtitle,Updates and system messages will appear here.,Здесь появятся обновления и системные сообщения.,Les mises à jour et les messages système apparaîtront ici.,Las actualizaciones y los mensajes del sistema aparecerán aquí.,ستظهر التحديثات ورسائل النظام هنا.,更新和系统消息将显示在这里。
 notifications_empty_info_title,No information notifications yet,Информационных уведомлений пока нет,Aucune notification d’information,Aún no hay notificaciones informativas,لا توجد إشعارات معلومات بعد,暂无信息通知
 notifications_empty_mentions_subtitle,"When someone mentions you in a chat, it will appear here.","Когда кто-нибудь упомянет вас в чате, это появится здесь.","Lorsqu’une personne vous mentionne dans une discussion, sa mention apparaît ici.","Cuando alguien te mencione en un chat, aparecerá aquí.",عندما يشير إليك شخص في محادثة، سيظهر ذلك هنا.,当有人在聊天中提及你时，会显示在这里。
@@ -4657,6 +4689,7 @@ web_client__screen_about__block_2__header,XMPP Extension Protocols,Проток�
 web_client__screen_about__block_3__header,Developers,Разработчики,Développeurs,Desarrolladores,المطورون,开发者
 web_client__screen_about__block_4__header,Translators,Переводчики,Traducteurs,Traductores,المترجمون,翻译人员
 xabber_account__login__could_not_sign_in,Could not sign in. Try again.,Не удалось войти. Попробуйте ещё раз.,Connexion impossible. Réessayez.,No se pudo iniciar sesión. Inténtalo de nuevo.,تعذّر تسجيل الدخول. حاول مرة أخرى.,无法登录。请重试。
+xabber_axolotl_storage__localized_error_description__local_omemo_identity_key_pair_is_unavailable,Local OMEMO identity key pair is unavailable,Локальная пара ключей идентификации OMEMO недоступна,La paire de clés d’identité OMEMO locale est indisponible,El par de claves de identidad OMEMO local no está disponible,زوج مفاتيح هوية OMEMO المحلي غير متاح,本地 OMEMO 身份密钥对不可用
 xabber_developers,"%1$@ for Android was originally developed by Redsolution — an international software and services company currently based in Estonia. Since then, a number of individuals joined %1$@ as developers, testers and translators.
 Our goal is to create a stable, reliable, interoperable and user friendly ecosystem for instant messaging that does not rely on proprietary services and data silos. We welcome anyone who believes in open standards and free information interchange to take part in moving %1$@ forward.
 Follow us on Twitter and Github.","%1$@ для Android изначально разрабатывался Redsolution — международной компанией по разработке программного обеспечения и услуг, в настоящее время базирующейся в Эстонии. С тех пор некоторые люди присоединились к %1$@ в качестве разработчиков, тестировщиков и переводчиков.

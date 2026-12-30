@@ -77,6 +77,18 @@ struct ChatSearchCalendarModel: Equatable {
         let isInteractive: Bool
         let isSelected: Bool
         let isToday: Bool
+        var notificationCount: Int? = nil
+
+        var activityLevel: Int {
+            switch notificationCount ?? 0 {
+            case 1...2: return 1
+            case 3...5: return 2
+            case 6...10: return 3
+            case 11...20: return 4
+            case 21...: return 5
+            default: return 0
+            }
+        }
     }
 
     struct Snapshot: Equatable {
@@ -109,6 +121,45 @@ struct ChatSearchCalendarModel: Equatable {
     private let calendar: Calendar
     private let locale: Locale
     private let today: Date
+    private var notificationDays: [Date: Int]?
+    var isNotificationCalendar: Bool { notificationDays != nil }
+
+    private struct DayClock: ChatSearchCalendarClock { let now: Date }
+
+    static func notifications(calendar: Calendar, locale: Locale, now: Date, dates: [Date]) -> Self {
+        let start = startOfMonth(containing: now, calendar: calendar)
+        let previous = calendar.date(byAdding: .month, value: -1, to: start) ?? start
+        var model = Self(calendar: calendar, locale: locale, clock: DayClock(now: calendar.startOfDay(for: now)),
+                         minimumDate: previous, maximumDate: now)
+        model.updateNotificationDates(dates)
+        return model
+    }
+
+    mutating func updateNotificationDates(_ dates: [Date]) {
+        var counts: [Date: Int] = [:]
+        for date in dates {
+            let day = calendar.startOfDay(for: date)
+            if day >= minimumDate && day <= maximumDate { counts[day, default: 0] += 1 }
+        }
+        notificationDays = counts
+    }
+
+    mutating func resetNotificationCalendar(calendar newCalendar: Calendar, locale: Locale,
+                                            now: Date, dates: [Date]) {
+        guard isNotificationCalendar else { return }
+        // Keep the civil month and selection, but bucket absolute timestamps
+        // again in the new time zone, including days shorter than 24 hours.
+        let month = calendar.dateComponents([.era, .year, .month], from: visibleMonthStart)
+        let day = calendar.dateComponents([.era, .year, .month, .day], from: selectedDate)
+        self = .notifications(calendar: newCalendar, locale: locale, now: now, dates: dates)
+        if let visible = newCalendar.date(from: month), visible >= minimumDate, visible <= maximumDate {
+            setVisibleMonth(visible)
+        }
+        if let selection = newCalendar.date(from: day), selection >= minimumDate, selection <= maximumDate {
+            selectedDate = selection
+        }
+    }
+
     private(set) var selectedDate: Date
     private var visibleMonthStart: Date
     private var isMonthYearPickerPresented = false
@@ -168,6 +219,21 @@ struct ChatSearchCalendarModel: Equatable {
         )
     }
 
+    /// These are projections of the same selection and activity buckets.
+    /// Navigating the temporary value never moves the single-month viewport.
+    var notificationMonths: [Snapshot] {
+        guard isNotificationCalendar else { return [] }
+        var adjacent = self
+        if adjacent.navigateMonth(.previous) { return [adjacent.snapshot, snapshot] }
+        if adjacent.navigateMonth(.next) { return [snapshot, adjacent.snapshot] }
+        return [snapshot]
+    }
+
+    mutating func revealSelectedNotificationMonth() {
+        guard isNotificationCalendar, isSelectable(selectedDate) else { return }
+        setVisibleMonth(selectedDate)
+    }
+
     var cancelEvent: ChatSearchPresentationState.Event {
         .cancelCalendar
     }
@@ -180,13 +246,15 @@ struct ChatSearchCalendarModel: Equatable {
     }
 
     mutating func selectDay(id: DaySlot.ID) -> Bool {
-        guard let slot = snapshot.daySlots.first(where: { $0.id == id }),
+        let months = isNotificationCalendar ? notificationMonths : [snapshot]
+        guard let slot = months.lazy.compactMap({ $0.daySlots.first { $0.id == id } }).first,
               slot.isInteractive,
               let date = slot.date,
               isSelectable(date) else {
             return false
         }
         selectedDate = date
+        revealSelectedNotificationMonth()
         return true
     }
 
@@ -310,12 +378,15 @@ struct ChatSearchCalendarModel: Equatable {
                 isInVisibleMonth: true,
                 isEnabled: isEnabled,
                 isInteractive: isEnabled,
-                isSelected: date.map {
+                isSelected: (notificationDays == nil || isEnabled) && date.map {
                     calendar.isDate($0, inSameDayAs: selectedDate)
                 } == true,
                 isToday: date.map {
                     calendar.isDate($0, inSameDayAs: today)
-                } == true
+                } == true,
+                notificationCount: notificationDays.map { counts in
+                    date.flatMap { counts[calendar.startOfDay(for: $0)] } ?? 0
+                }
             )
         }
         return (slots, rowCount)
@@ -371,7 +442,7 @@ struct ChatSearchCalendarModel: Equatable {
         formatting.weekdaySymbols()
     }
 
-    private var formatting: ChatSearchFormatting {
+    var formatting: ChatSearchFormatting {
         ChatSearchFormatting(
             locale: locale,
             calendar: calendar,
@@ -434,7 +505,8 @@ struct ChatSearchCalendarModel: Equatable {
     }
 
     private func isSelectable(_ date: Date) -> Bool {
-        date >= minimumDate && date <= maximumDate
+        date >= minimumDate && date <= maximumDate &&
+            (notificationDays.map { $0[calendar.startOfDay(for: date)] != nil } ?? true)
     }
 
     private static func startOfMonth(

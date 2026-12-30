@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// Pure admission rules shared by live local-notification producers.
 /// Persistence and unread reconciliation still run when an event is rejected;
@@ -61,6 +62,28 @@ struct RichNotificationPresentationPlan: Equatable {
 /// fallback and values carried by the stanza are used last.
 enum RichNotificationPresentationPolicy {
     typealias MetadataNameLookup = (_ owner: String, _ jid: String) -> String?
+
+    /// Safe even if the extension expires before it can verify a message or read the archive.
+    /// The authenticated preview supplies its own route, text and media once available.
+    static func pushFallbackContent(
+        from request: UNNotificationContent,
+        appName: String,
+        soundEnabled: Bool
+    ) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        // Preserve the relay fields consumed by APNSManager, never an unverified tap route.
+        for key in ["target_type", "target", "node", "body"] {
+            if let value = request.userInfo[key] as? String { content.userInfo[key] = value }
+        }
+        content.categoryIdentifier = request.categoryIdentifier
+        content.badge = request.badge
+        content.interruptionLevel = request.interruptionLevel
+        content.relevanceScore = request.relevanceScore
+        content.sound = soundEnabled ? .default : nil
+        content.title = appName
+        content.body = PushNotificationLocalization.newMessage()
+        return content
+    }
 
     static func plan(
         for preview: PushNotificationPreview,

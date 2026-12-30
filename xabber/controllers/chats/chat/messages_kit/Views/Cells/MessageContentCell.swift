@@ -69,23 +69,6 @@ public class MessageContentCell: MessageCollectionViewCell {
         return view
     }()
     
-    var cellTopLabelBackplateView: UIView = {
-        let view = UIView()
-        
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.2)
-        view.layer.cornerRadius = 12
-        view.layer.masksToBounds = true
-        
-        return view
-    }()
-    
-    var cellTopLabel: InsetLabel = {
-        let label = InsetLabel()
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        return label
-    }()
-    
     var messageTopLabel: InsetLabel = {
         let label = InsetLabel()
         label.numberOfLines = 0
@@ -98,35 +81,7 @@ public class MessageContentCell: MessageCollectionViewCell {
         return label
     }()
     
-    var messageDeliveryIndicator: UIImageView = {
-        let view = UIImageView()
-//        view.isHidden = true
-        return view
-    }()
-    
-    let messageErrorButton: UIButton = {
-        let button = UIButton(frame: CGRect(square: 16))//24
-        button.backgroundColor = .clear
-        button.setImage(imageLiteral("exclamationmark.circle.fill"), for: .normal)
-        button.tintColor = MDCPalette.red.tint700
-        
-        return button
-    }()
-    
-    let errorButtonBackgroundView: UIView = {
-        let view = UIView(frame: CGRect(square: 30))
-        
-        view.layer.cornerRadius = 15
-        view.layer.masksToBounds = true
-        view.backgroundColor = .clear
-        let blurEffect = UIBlurEffect(style: UIBlurEffect.Style.regular)
-        let blurEffectView = UIVisualEffectView(effect: blurEffect)
-        blurEffectView.frame = view.bounds
-        blurEffectView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.insertSubview(blurEffectView, at: 0)
-        
-        return view
-    }()
+    lazy var messageDeliveryIndicator = UIImageView()
     
     let backgroundContentView: UIView = {
         let view = UIView()
@@ -226,14 +181,11 @@ public class MessageContentCell: MessageCollectionViewCell {
         isSelectedMessage = false
         drawSelectionMode()
         ChatAnchorHighlightOverlay.remove(from: self)
-        cellTopLabel.text = nil
         messageTopLabel.text = nil
         messageBottomLabel.text = nil
         canPerformAction = true
         error = false
         avatarView.isHidden = false
-        self.messageErrorButton.isHidden = true
-        self.errorButtonBackgroundView.isHidden = true
         avatarView.image = nil
         self.replyIcon.frame = .zero
         self.replyIconBackground.frame = .zero
@@ -555,7 +507,12 @@ extension MessageContentCell: UIGestureRecognizerDelegate {
 extension ChatMessageBubbleGeometry {
     static func containerFrame(width: CGFloat, size: CGSize, margin: UIEdgeInsets,
                                side: MessageSide, avatarWidth: CGFloat) -> CGRect {
-        let x = side == .left ? avatarWidth + margin.left : width - avatarWidth - size.width - margin.right
+        // The tail occupies the outer edge of the container on either side.
+        let edgeInset = NativeGlassBarStyle.horizontalInset - tailPadding
+        let leadingInset = avatarWidth > 0 ? margin.left : max(margin.left, edgeInset)
+        let x = side == .left
+            ? avatarWidth + leadingInset
+            : width - avatarWidth - size.width - max(margin.right, edgeInset)
         return CGRect(origin: CGPoint(x: x, y: margin.top),
                       size: size.padding(width: 0, height: margin.vertical))
     }
@@ -564,7 +521,7 @@ extension ChatMessageBubbleGeometry {
                             bubble: CGRect, labelTop: CGFloat = 0) -> CGRect {
         var origin = CGPoint.zero
         switch position.horizontal {
-        case .cellLeading: origin.x = 4
+        case .cellLeading: origin.x = ChatMessageBubbleGeometry.avatarInset
         case .cellTrailing: origin.x = cellSize.width - size.width
         case .natural: break
         }
@@ -579,7 +536,7 @@ extension ChatMessageBubbleGeometry {
         return CGRect(origin: origin, size: size)
     }
 
-    static func radius(tail: String, cornerRadius: String, isImageMessage: Bool) -> MessageStyleConfig.MessageRadius.Radius {
+    static func style(tail: String) -> MessageStyleConfig.MessageBubble {
         let styles = CommonConfigManager.shared.messageStyleConfig.messageBubbles
         let style: MessageStyleConfig.MessageBubble
         switch MessageStyleConfig.MessageBubbleContainer.CodingKeys(rawValue: tail) {
@@ -592,6 +549,11 @@ extension ChatMessageBubbleGeometry {
         case .wedge: style = styles.wedge
         case .noTail, nil: style = styles.noTail
         }
+        return style
+    }
+
+    static func radius(tail: String, cornerRadius: String, isImageMessage: Bool) -> MessageStyleConfig.MessageRadius.Radius {
+        let style = style(tail: tail)
         let radius = (isImageMessage ? style.image.bubble : style.message.bubble).getRadiusFor(index: cornerRadius)
         return radius
     }

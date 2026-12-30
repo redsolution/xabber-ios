@@ -47,12 +47,67 @@ enum AccountDeletionUIActionClosePolicy {
 }
 
 enum AccountDeletionCredentialCleanupPolicy {
-    static func shouldClearSharedKeychain(supportsMultiaccounts: Bool) -> Bool {
-        !supportsMultiaccounts
-    }
-
     static func shouldClearApplicationLock(remainingStoredAccountCount: Int) -> Bool {
         remainingStoredAccountCount == 0
+    }
+}
+
+/// The row is committed together with account removal. Its device-only receipt
+/// prevents a restored database from authorizing deletion in another Keychain.
+final class PendingAccountCredentialDeletion: Object {
+    @Persisted(primaryKey: true) var jid: String
+    @Persisted var receipt: String
+    @Persisted var wasLastAccount: Bool
+}
+
+struct AccountCredentialDeletionJournal {
+    enum Failure: Error { case accountChanged }
+    let store: PasscodeSecretStorage
+
+    private func key(_ jid: String) -> String { "account-deletion-v1:" + jid }
+
+    func commit(in realm: Realm, jid: String, createdAt: Date, removeRows: () throws -> Void) throws {
+        try realm.write {
+            guard !jid.isEmpty, realm.object(ofType: AccountStorageItem.self, forPrimaryKey: jid)?.createdAt == createdAt
+            else { throw Failure.accountChanged }
+            try removeRows()
+            guard realm.object(ofType: AccountStorageItem.self, forPrimaryKey: jid) == nil
+            else { throw Failure.accountChanged }
+            let pending = PendingAccountCredentialDeletion()
+            pending.jid = jid
+            pending.receipt = UUID().uuidString
+            pending.wasLastAccount = realm.objects(AccountStorageItem.self).isEmpty
+            try store.write(Data(pending.receipt.utf8), for: key(jid))
+            realm.add(pending, update: .modified)
+        }
+    }
+
+    /// The Realm write lock serializes validation with changes to account rows.
+    /// On a protected-store error, keep both receipts and retry idempotently.
+    func resume(in realm: Realm, removeCredentials: (String) throws -> Void, clearLock: () throws -> Void) throws {
+        let pending = realm.objects(PendingAccountCredentialDeletion.self)
+        guard !pending.isEmpty else { return }
+        for jid in Array(pending.map({ $0.jid })) {
+            try XabberOMEMO2Storage.withAccountDeletionLock(for: jid) {
+                try realm.write {
+                    guard let intent = realm.object(ofType: PendingAccountCredentialDeletion.self, forPrimaryKey: jid)
+                    else { return }
+                    defer { realm.delete(intent) }
+                    guard UUID(uuidString: intent.receipt) != nil,
+                          try store.read(key(jid)) == Data(intent.receipt.utf8) else { return }
+                    if realm.object(ofType: AccountStorageItem.self, forPrimaryKey: jid) == nil {
+                        try removeCredentials(jid)
+                        XabberOMEMO2Storage.retireAccountStorage(for: jid)
+                        if intent.wasLastAccount && AccountDeletionCredentialCleanupPolicy.shouldClearApplicationLock(
+                            remainingStoredAccountCount: realm.objects(AccountStorageItem.self).count
+                        ) {
+                            try clearLock()
+                        }
+                    }
+                    try store.remove(key(jid))
+                }
+            }
+        }
     }
 }
 
@@ -60,6 +115,7 @@ public enum AccountCreationResult: Equatable {
     case created
     case alreadyExists
     case blockedByPasscodeWipe
+    case accountStoreUnavailable
 }
 
 enum AccountStorePresence: Equatable {
@@ -379,7 +435,7 @@ struct AccountDeletionStorageCleanupStep {
             ReliableMessageDeliveryManager.remove(for: $0, commitTransaction: false)
         },
         AccountDeletionStorageCleanupStep(kind: .omemo) {
-            try OmemoManager.removeAccountData(for: $0, commitTransaction: false)
+            try OmemoManager.removeAccountRows(for: $0, commitTransaction: false)
         },
         AccountDeletionStorageCleanupStep(kind: .certificates) {
             X509XMPPManager.remove(for: $0, commitTransaction: false)
@@ -972,12 +1028,18 @@ public class AccountManager: NSObject {
         accountStorePresence() == .empty
     }
 
-    func accountStorePresence() -> AccountStorePresence {
+    func accountStorePresence(
+        recoveringDeletions: Bool = false,
+        openRealm: () throws -> Realm = { try WRealm.safe() }
+    ) -> AccountStorePresence {
+        if recoveringDeletions && Realm.Configuration.defaultConfiguration.readOnly { return .unavailable }
         do {
-            let realm = try WRealm.safe()
+            let realm = try openRealm()
+            if recoveringDeletions && realm.isInWriteTransaction { return .unavailable }
             if !realm.isInWriteTransaction {
                 realm.refresh()
             }
+            if recoveringDeletions { try resumeCredentialDeletions(in: realm) }
             return realm.objects(AccountStorageItem.self).isEmpty ? .empty : .hasAccounts
         } catch {
             DDLogError("AccountManager: account store unavailable")
@@ -989,6 +1051,7 @@ public class AccountManager: NSObject {
         guard !PasscodeWipeCoordinator.shared.isPending else { return }
         do {
             let realm = try WRealm.safe()
+            try resumeCredentialDeletions(in: realm)
             let jids = realm
                 .objects(AccountStorageItem.self)
                 .filter("enabled == %@", true)
@@ -1009,6 +1072,10 @@ public class AccountManager: NSObject {
         return users.first(where: { $0.jid == jid })
     }
     
+    // Creation writes the password before inserting its Realm row. Do not let a
+    // previously queued logout commit in that gap, even for a disabled account.
+    private let accountMutationLock = NSRecursiveLock()
+
     @discardableResult
     public final func create(
         jid: String,
@@ -1016,6 +1083,8 @@ public class AccountManager: NSObject {
         nickname: String?,
         isFromRegister: Bool
     ) -> AccountCreationResult {
+        accountMutationLock.lock()
+        defer { accountMutationLock.unlock() }
         guard !PasscodeWipeCoordinator.shared.isPending else {
             return .blockedByPasscodeWipe
         }
@@ -1023,6 +1092,11 @@ public class AccountManager: NSObject {
             return .alreadyExists
         }
 
+        // Finish a committed logout before writing credentials for another generation.
+        guard accountStorePresence(recoveringDeletions: true) != .unavailable,
+              CredentialsManager.shared.canWriteLoginCredentials(for: jid) else {
+            return .accountStoreUnavailable
+        }
         self.newAccountJid = jid
         SettingManager.shared.clear(for: jid)
         self.changeNewUserState(for: jid, to: .none)
@@ -1190,13 +1264,23 @@ public class AccountManager: NSObject {
         hard: Bool,
         diagnosticsSession: AccountDeletionDiagnosticsSessionBox
     ) -> AccountDeletionCleanupOperations {
-        AccountDeletionCleanupOperations(
+        var generation: Date?
+        return AccountDeletionCleanupOperations(
             preRealmCleanup: {
+                let realm = try WRealm.safe()
+                realm.refresh()
+                generation = realm.object(ofType: AccountStorageItem.self, forPrimaryKey: jid)?.createdAt
+                guard generation != nil else {
+                    try self.resumeCredentialDeletions(in: realm)
+                    return
+                }
                 self.performPreRealmAccountDeletionCleanup(jid: jid, hard: hard)
                 diagnosticsSession.markPreRealmCleanupFinished()
             },
             storageCleanup: {
-                try self.performStorageAccountDeletionCleanup(jid: jid)
+                if let generation {
+                    try self.performStorageAccountDeletionCleanup(jid: jid, createdAt: generation)
+                }
                 diagnosticsSession.markRealmWriteFinished(invokedOnMainThread: Thread.isMainThread)
             },
             postCleanup: {
@@ -1220,7 +1304,6 @@ public class AccountManager: NSObject {
             $0.endBackgroundUpdateTask()
         }
         self.find(for: jid)?.unsafeAction({ user, stream in
-            CredentialsManager.shared.removePushCredentials(for: user.push.node)
             user.devices.revoke(stream, uids: [user.devices.deviceId ?? ""])
             user.disconnect(hard: hard, cause: .accountDeletion)
         })
@@ -1231,10 +1314,8 @@ public class AccountManager: NSObject {
         APNSManager.shared.sendDeleteRequest(jid: jid, voip: true)
         self.find(for: jid)?.dropData()
         
+        XabberAccountManager.shared.cancelAuthorizationForLogout(for: jid)
         XabberUploadManager.removeToken(for: jid)
-        CredentialsManager.shared.removeXabberAccountUUID(for: jid)
-        XabberAccountManager.shared.unlink(for: jid)
-        CredentialsManager.shared.removeDeviceId(for: jid)
         
         self.updateConnectingUsers { value in
             value.remove(jid)
@@ -1243,52 +1324,58 @@ public class AccountManager: NSObject {
         CommonContactsMetadataManager.shared.clear(for: jid)
     }
 
-    private func performStorageAccountDeletionCleanup(jid: String) throws {
+    private var credentialDeletions: AccountCredentialDeletionJournal {
+        AccountCredentialDeletionJournal(store: PasscodeKeychainStorage())
+    }
+
+    private func performStorageAccountDeletionCleanup(jid: String, createdAt: Date) throws {
+        accountMutationLock.lock()
+        defer { accountMutationLock.unlock() }
         let realm = try WRealm.safe()
-        try autoreleasepool {
-            try realm.write {
-                try AccountDeletionStorageCleanupStep.defaultSteps.forEach { step in
-                    try step.perform(jid)
-                }
+        try credentialDeletions.commit(in: realm, jid: jid, createdAt: createdAt) {
+            for step in AccountDeletionStorageCleanupStep.defaultSteps {
+                try step.perform(jid)
             }
         }
     }
 
+    private func resumeCredentialDeletions(in realm: Realm) throws {
+        try credentialDeletions.resume(in: realm, removeCredentials: { jid in
+            // Retry durable outboxes as well. A later login must not send jobs
+            // left behind by a crash immediately after the Realm commit.
+            try ScheduledMessageActionJournal.shared.invalidate(forOwner: jid)
+            try ScheduledOMEMO2.removePreviews(owner: jid)
+            try CallRecordingOutbox.discardForLogout(owner: jid)
+            CallRecordingIndex.shared.remove(owner: jid)
+            MiniAppOriginBindings().removeAccount(jid)
+            SubscribtionsManager.removeUnboundSubscriptionOwners(for: jid)
+            try CredentialsManager.shared.removeAccountCredentials(for: jid)
+        }, clearLock: {
+            try PasscodeCredentialStore.shared.clear()
+            CredentialsManager.shared.clearSignature()
+            SignatureManager.shared.clear()
+            ApplicationStateManager.shared.clearApplicationBlockedState()
+        })
+    }
+
     private func performPostRealmAccountDeletionCleanup(jid: String) throws {
-        SubscribtionsManager.removeUnboundSubscriptionOwners(for: jid)
+        let realm = try WRealm.safe()
+        realm.refresh()
+        guard realm.object(ofType: AccountStorageItem.self, forPrimaryKey: jid) == nil else {
+            throw AccountCredentialDeletionJournal.Failure.accountChanged
+        }
         removeAccountFromMemory(jid: jid)
-        CallRecordingOutbox.discard(owner: jid)
-        CallRecordingIndex.shared.remove(owner: jid)
-        MiniAppOriginBindings().removeAccount(jid)
-        try ScheduledMessageActionJournal.shared.invalidate(forOwner: jid)
-        try ScheduledOMEMO2.removePreviews(owner: jid)
         Task { @MainActor in ChatStickerCatalogue.shared.removeAccount(jid) }
         if let index = ApplicationStateManager.shared.expiredTokenAccountsList.firstIndex(where: { $0.jid == jid }) {
             ApplicationStateManager.shared.expiredTokenAccountsList.remove(at: index)
         }
-        // The application PIN belongs to the installation, not an individual
-        // account. Keep it while any account (including a disabled one) remains.
-        let realm = try WRealm.safe()
-        if !realm.isInWriteTransaction {
-            realm.refresh()
-        }
-        guard AccountDeletionCredentialCleanupPolicy.shouldClearApplicationLock(
-            remainingStoredAccountCount: realm.objects(AccountStorageItem.self).count
-        ) else { return }
-        try PasscodeCredentialStore.shared.clear()
-        CredentialsManager.shared.clearSignature()
-        SignatureManager.shared.clear()
-        ApplicationStateManager.shared.clearApplicationBlockedState()
-        if AccountDeletionCredentialCleanupPolicy.shouldClearSharedKeychain(
-            supportsMultiaccounts: CommonConfigManager.shared.config.supports_multiaccounts
-        ) {
-            CredentialsManager.shared.clearKeyachain()
-        }
+        try resumeCredentialDeletions(in: realm)
+        NotificationCenter.default.post(name: XabberAccountManager.authorizationDidChange,
+            object: XabberAccountManager.shared, userInfo: ["jid": jid])
     }
 
     /// The terminal PIN path has no network prerequisite and never calls the
-    /// normal per-account deletion pipeline, which may clear shared security
-    /// state before its Realm transaction succeeds.
+    /// normal per-account deletion pipeline. Its explicit wipe covers the whole installation.
     func prepareForPasscodeWipe(sendAttemptNotice: Bool = true) {
         precondition(Thread.isMainThread)
         bag = DisposeBag()

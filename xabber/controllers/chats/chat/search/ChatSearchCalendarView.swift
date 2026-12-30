@@ -33,6 +33,17 @@ enum ChatSearchCalendarLayout {
     static let bottomInset: CGFloat = 12
     static let contentSpacing: CGFloat = 16
 
+    static func fitsNotificationMonths(in size: CGSize, safeAreaInsets: UIEdgeInsets,
+                                       contentSizeCategory: UIContentSizeCategory) -> Bool {
+        let metrics = ChatSearchAdaptiveLayoutPolicy.calendarMetrics(for: contentSizeCategory)
+        let column = max(ChatSearchAdaptiveLayoutPolicy.minimumAccessibilityHitDimension, metrics.dayHeight)
+        let width = size.width - safeAreaInsets.left - safeAreaInsets.right
+        let height = frames(in: CGRect(origin: .zero, size: size), rowCount: 6,
+                            isMonthYearPickerPresented: false, safeAreaInsets: safeAreaInsets,
+                            contentSizeCategory: contentSizeCategory).sheetHeight
+        return width >= 14 * column + 3 * contentSpacing && size.height - safeAreaInsets.top >= height
+    }
+
     struct Frames: Equatable {
         let surface: CGRect
         let close: CGRect
@@ -158,11 +169,21 @@ final class ChatSearchCalendarView: UIView {
     var onSwipeMonth: ((ChatSearchCalendarModel.VisualSwipeDirection) -> Void)?
 
     private(set) var renderedSnapshot: ChatSearchCalendarModel.Snapshot?
+    private(set) var previousMonthSnapshot: ChatSearchCalendarModel.Snapshot?
+    private(set) var previousMonthCollection: UICollectionView?
+    private let previousMonthTitle = UILabel()
+    private let currentMonthTitle = UILabel()
+    private let previousWeekdays = UIStackView()
     private(set) var lastMonthTransition: MonthTransitionRecord?
     private(set) var yearPickerYears: [Int] = []
 
     var preferredAccessibilityFocusView: UIView {
         layoutIfNeeded()
+        if let earlier = previousMonthCollection,
+           let index = previousMonthSnapshot?.daySlots.firstIndex(where: { $0.isSelected }) {
+            earlier.layoutIfNeeded()
+            if let cell = earlier.cellForItem(at: IndexPath(item: index, section: 0)) { return cell }
+        }
         collectionView.layoutIfNeeded()
         if let selectedIndex = renderedSnapshot?.daySlots.firstIndex(where: { $0.isSelected }),
            let cell = collectionView.cellForItem(
@@ -194,7 +215,7 @@ final class ChatSearchCalendarView: UIView {
     private var baseAnimationSpec: ChatSearchAnimationSpec
     private var animationSpec: ChatSearchAnimationSpec
     private let localization: ChatSearchLocalization
-    private let accessibilityFormatting: ChatSearchFormatting
+    var accessibilityFormatting: ChatSearchFormatting
     private let prefersNativeGlass: Bool
     private(set) var adaptiveEnvironment = ChatSearchAdaptiveEnvironment.standard
     private(set) var adaptiveSurfaceStyle = ChatSearchAdaptiveAppearance.surfaceStyle(
@@ -259,7 +280,8 @@ final class ChatSearchCalendarView: UIView {
             contentSizeCategory: environment.contentSizeCategory
         )
         pickerApplyButton.titleLabel?.font = titleLabel.font
-        weekdayLabels.forEach {
+        for label in [previousMonthTitle, currentMonthTitle] { label.font = titleLabel.font }
+        (weekdayLabels + previousWeekdays.arrangedSubviews.compactMap { $0 as? UILabel }).forEach {
             $0.font = ChatSearchAdaptiveLayoutPolicy.scaledFont(
                 baseSize: 12,
                 weight: .regular,
@@ -279,12 +301,13 @@ final class ChatSearchCalendarView: UIView {
             environment: environment,
             maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         )
-        collectionView.visibleCells.compactMap {
+        (collectionView.visibleCells + (previousMonthCollection?.visibleCells ?? [])).compactMap {
             $0 as? ChatSearchCalendarDayCell
         }.forEach {
             $0.applyAdaptiveEnvironment(environment)
         }
         synchronizeSemanticDirection()
+        superview?.setNeedsLayout()
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }
@@ -372,22 +395,39 @@ final class ChatSearchCalendarView: UIView {
         monthButton.frame = frames.month
         previousButton.frame = frames.previousMonth
         nextButton.frame = frames.nextMonth
-        weekdayContainerView.frame = frames.weekdays
-        collectionView.frame = frames.grid
+        if let earlier = previousMonthCollection {
+            let gap = ChatSearchCalendarLayout.contentSpacing
+            let available = bounds.width - safeAreaInsets.left - safeAreaInsets.right
+            let metrics = ChatSearchAdaptiveLayoutPolicy.calendarMetrics(for: adaptiveEnvironment.contentSizeCategory)
+            let width = min(max(ChatSearchCalendarLayout.maximumContentWidth, metrics.dayHeight * 7),
+                            max(0, floor((available - 3 * gap) / 2)))
+            let left = safeAreaInsets.left + (available - 2 * width - gap) / 2
+            let right = left + width + gap
+            func column(_ rect: CGRect, previous: Bool) -> CGRect {
+                let x = previous == (direction == .leftToRight) ? left : right
+                return CGRect(x: x, y: rect.minY, width: width, height: rect.height)
+            }
+            let header = CGRect(x: 0, y: metrics.headerHeight, width: width, height: metrics.monthNavigationHeight)
+            previousMonthTitle.frame = column(header, previous: true)
+            currentMonthTitle.frame = column(header, previous: false)
+            previousWeekdays.frame = column(frames.weekdays, previous: true)
+            weekdayContainerView.frame = column(frames.weekdays, previous: false)
+            earlier.frame = column(frames.grid, previous: true)
+            collectionView.frame = column(frames.grid, previous: false)
+        } else {
+            weekdayContainerView.frame = frames.weekdays
+            collectionView.frame = frames.grid
+        }
         monthYearPickerContainerView.frame = frames.picker
         doneButton.frame = frames.done
 
         layoutWeekdayLabels(direction: direction)
         layoutPickerControls(direction: direction)
-        if let layout = collectionView.collectionViewLayout as? UICollectionViewFlowLayout,
-           collectionView.bounds.width > 0 {
-            layout.itemSize = CGSize(
-                width: collectionView.bounds.width / 7,
-                height: ChatSearchAdaptiveLayoutPolicy.calendarMetrics(
-                    for: adaptiveEnvironment.contentSizeCategory
-                ).dayHeight
-            )
-            layout.invalidateLayout()
+        let dayHeight = ChatSearchAdaptiveLayoutPolicy.calendarMetrics(for: adaptiveEnvironment.contentSizeCategory).dayHeight
+        for grid in [collectionView, previousMonthCollection].compactMap({ $0 }) where grid.bounds.width > 0 {
+            guard let layout = grid.collectionViewLayout as? UICollectionViewFlowLayout else { continue }
+            let size = CGSize(width: grid.bounds.width / 7, height: dayHeight)
+            if layout.itemSize != size { layout.itemSize = size }
         }
         doneButton.layer.cornerRadius = frames.done.height / 2
         doneButton.layer.cornerCurve = .continuous
@@ -399,12 +439,14 @@ final class ChatSearchCalendarView: UIView {
     func render(
         snapshot: ChatSearchCalendarModel.Snapshot,
         animated: Bool,
-        monthDirection: ChatSearchCalendarModel.MonthDirection? = nil
+        monthDirection: ChatSearchCalendarModel.MonthDirection? = nil,
+        previousMonth: ChatSearchCalendarModel.Snapshot? = nil
     ) {
         runningMonthAnimator?.stopAnimation(true)
         outgoingMonthSnapshotView?.removeFromSuperview()
 
         let oldSnapshotContainer = animated && monthDirection != nil ? makeMonthContentSnapshot() : nil
+        previousMonthSnapshot = previousMonth
         renderedSnapshot = snapshot
         applySnapshot(snapshot)
         invalidateIntrinsicContentSize()
@@ -438,6 +480,7 @@ final class ChatSearchCalendarView: UIView {
     }
 
     func handleSwipe(_ direction: ChatSearchCalendarModel.VisualSwipeDirection) {
+        guard previousMonthSnapshot == nil else { return }
         onSwipeMonth?(direction)
     }
 
@@ -523,16 +566,7 @@ final class ChatSearchCalendarView: UIView {
         contentContainerView.addSubview(monthButton)
 
         contentContainerView.addSubview(weekdayContainerView)
-        collectionView.backgroundColor = .clear
-        collectionView.isScrollEnabled = false
-        collectionView.showsVerticalScrollIndicator = false
-        collectionView.dataSource = self
-        collectionView.delegate = self
-        collectionView.register(
-            ChatSearchCalendarDayCell.self,
-            forCellWithReuseIdentifier: ChatSearchCalendarDayCell.reuseIdentifier
-        )
-        contentContainerView.addSubview(collectionView)
+        installGrid(collectionView)
 
         monthYearPickerContainerView.backgroundColor = .secondarySystemBackground
         monthYearPickerContainerView.accessibilityIdentifier =
@@ -600,7 +634,60 @@ final class ChatSearchCalendarView: UIView {
         button.setImage(UIImage(systemName: systemImage), for: .normal)
     }
 
+    private func installGrid(_ grid: UICollectionView) {
+        grid.backgroundColor = .clear
+        grid.isScrollEnabled = false
+        grid.showsVerticalScrollIndicator = false
+        grid.dataSource = self
+        grid.delegate = self
+        grid.register(ChatSearchCalendarDayCell.self, forCellWithReuseIdentifier: ChatSearchCalendarDayCell.reuseIdentifier)
+        contentContainerView.addSubview(grid)
+    }
+
+    private func configureMonthPair(_ snapshot: ChatSearchCalendarModel.Snapshot) {
+        let paired = previousMonthSnapshot != nil
+        [monthButton, previousButton, nextButton].forEach { $0.isHidden = paired }
+        guard let previousMonthSnapshot else {
+            if let earlier = previousMonthCollection {
+                [earlier, previousWeekdays, previousMonthTitle, currentMonthTitle].forEach { $0.removeFromSuperview() }
+                previousMonthCollection = nil
+            }
+            return
+        }
+        if previousMonthCollection == nil {
+            let layout = UICollectionViewFlowLayout()
+            layout.minimumInteritemSpacing = 0
+            layout.minimumLineSpacing = 0
+            let earlier = UICollectionView(frame: .zero, collectionViewLayout: layout)
+            earlier.accessibilityIdentifier = "notifications.calendar.previous.grid"
+            installGrid(earlier)
+            previousMonthCollection = earlier
+            previousWeekdays.distribution = .fillEqually
+            contentContainerView.addSubview(previousWeekdays)
+            for label in [previousMonthTitle, currentMonthTitle] {
+                label.font = titleLabel.font
+                label.textAlignment = .center
+                label.adjustsFontSizeToFitWidth = true
+                label.isAccessibilityElement = true
+                label.accessibilityTraits = .header
+                contentContainerView.addSubview(label)
+            }
+            previousMonthTitle.accessibilityIdentifier = "notifications.calendar.previous.title"
+            currentMonthTitle.accessibilityIdentifier = Self.monthAccessibilityIdentifier
+            synchronizeSemanticDirection()
+        }
+        previousMonthTitle.text = previousMonthSnapshot.monthTitle
+        currentMonthTitle.text = snapshot.monthTitle
+        let symbols = previousMonthSnapshot.weekdaySymbols
+        if previousWeekdays.arrangedSubviews.compactMap({ ($0 as? UILabel)?.text }) != symbols {
+            previousWeekdays.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            symbols.forEach { previousWeekdays.addArrangedSubview(makeWeekdayLabel($0)) }
+        }
+        previousMonthCollection?.reloadData()
+    }
+
     private func applySnapshot(_ snapshot: ChatSearchCalendarModel.Snapshot) {
+        configureMonthPair(snapshot)
         monthButton.setTitle(snapshot.monthTitle, for: .normal)
         monthButton.accessibilityValue = snapshot.monthTitle
         previousButton.isEnabled = snapshot.canNavigatePreviousMonth
@@ -631,6 +718,11 @@ final class ChatSearchCalendarView: UIView {
     }
 
     private func updateAccessibilityOrder() {
+        if let earlier = previousMonthCollection {
+            accessibilityElements = [titleLabel, closeButton, previousMonthTitle, earlier,
+                                     currentMonthTitle, collectionView, doneButton]
+            return
+        }
         var elements: [Any] = [titleLabel, closeButton, monthButton]
         if monthYearPickerContainerView.isHidden {
             elements.append(previousButton)
@@ -648,26 +740,28 @@ final class ChatSearchCalendarView: UIView {
             return
         }
         weekdayLabels.forEach { $0.removeFromSuperview() }
-        weekdayLabels = symbols.prefix(7).map { symbol in
-            let label = UILabel()
-            label.text = symbol
-            label.textAlignment = .center
-            label.font = ChatSearchAdaptiveLayoutPolicy.scaledFont(
-                baseSize: 12,
-                weight: .regular,
-                textStyle: .caption1,
-                contentSizeCategory: adaptiveEnvironment.contentSizeCategory
-            )
-            label.adjustsFontForContentSizeCategory = true
-            label.adjustsFontSizeToFitWidth = true
-            label.minimumScaleFactor = 0.6
-            label.textColor = adaptiveEnvironment.accessibilityContrast == .high
-                ? .label
-                : .secondaryLabel
-            label.isAccessibilityElement = false
-            weekdayContainerView.addSubview(label)
-            return label
-        }
+        weekdayLabels = symbols.prefix(7).map(makeWeekdayLabel)
+        weekdayLabels.forEach { weekdayContainerView.addSubview($0) }
+    }
+
+    private func makeWeekdayLabel(_ symbol: String) -> UILabel {
+        let label = UILabel()
+        label.text = symbol
+        label.textAlignment = .center
+        label.font = ChatSearchAdaptiveLayoutPolicy.scaledFont(
+            baseSize: 12,
+            weight: .regular,
+            textStyle: .caption1,
+            contentSizeCategory: adaptiveEnvironment.contentSizeCategory
+        )
+        label.adjustsFontForContentSizeCategory = true
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
+        label.textColor = adaptiveEnvironment.accessibilityContrast == .high
+            ? .label
+            : .secondaryLabel
+        label.isAccessibilityElement = false
+        return label
     }
 
     private func layoutWeekdayLabels(direction: UIUserInterfaceLayoutDirection) {
@@ -717,6 +811,8 @@ final class ChatSearchCalendarView: UIView {
             ? .forceRightToLeft
             : .forceLeftToRight
         weekdayContainerView.semanticContentAttribute = attribute
+        previousMonthCollection?.semanticContentAttribute = attribute
+        previousWeekdays.semanticContentAttribute = attribute
         collectionView.semanticContentAttribute = attribute
         monthYearPickerContainerView.semanticContentAttribute = attribute
     }
@@ -796,8 +892,12 @@ final class ChatSearchCalendarView: UIView {
 }
 
 extension ChatSearchCalendarView: UICollectionViewDataSource, UICollectionViewDelegate {
+    private func month(for grid: UICollectionView) -> ChatSearchCalendarModel.Snapshot? {
+        grid === collectionView ? renderedSnapshot : previousMonthSnapshot
+    }
+
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        renderedSnapshot?.daySlots.count ?? 0
+        month(for: collectionView)?.daySlots.count ?? 0
     }
 
     func collectionView(
@@ -808,7 +908,7 @@ extension ChatSearchCalendarView: UICollectionViewDataSource, UICollectionViewDe
             withReuseIdentifier: ChatSearchCalendarDayCell.reuseIdentifier,
             for: indexPath
         ) as? ChatSearchCalendarDayCell,
-        let slot = renderedSnapshot?.daySlots[indexPath.item] else {
+        let slot = month(for: collectionView)?.daySlots[safe: indexPath.item] else {
             return UICollectionViewCell()
         }
         cell.applyAdaptiveEnvironment(adaptiveEnvironment)
@@ -821,7 +921,7 @@ extension ChatSearchCalendarView: UICollectionViewDataSource, UICollectionViewDe
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let slot = renderedSnapshot?.daySlots[indexPath.item], slot.isInteractive else {
+        guard let slot = month(for: collectionView)?.daySlots[safe: indexPath.item], slot.isInteractive else {
             return
         }
         onSelectDay?(slot.id)

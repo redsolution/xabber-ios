@@ -211,7 +211,7 @@ class MessageForwardsInlineStorageItem: Object {
             .palette(for: forwardJid.isNotEmpty ? forwardJid : owner)
             .tint700
         let formattedReferences = Array(references).compactMap { reference -> ChatAttributedBodyReference? in
-            guard reference.kind == .markup || reference.kind == .mention else { return nil }
+            guard [.markup, .mention, .quote].contains(reference.kind) else { return nil }
             return ChatAttributedBodyReference(
                 storageReference: reference,
                 mentionColor: mentionColor

@@ -471,9 +471,66 @@ struct ChatObserverRefreshGenerationCoalescer {
 extension ChatViewController {
     internal func rebuildScrollResidentMetadata() {
         scrollResidentMetadataGeneration &+= 1
-        let sessionSnapshot = timelineSession?.snapshot
+        defer { pendingScrollMetadata = nil }
+        if let prepared = pendingScrollMetadata,
+           prepared.generation == scrollResidentMetadataGeneration,
+           prepared.residentRowCount == datasource.count {
+            scrollResidentMetadata = prepared
+            return
+        }
+        let lookup = ChatVoiceDescriptorLookup(owner: owner, jid: jid, conversationType: conversationType)
+        scrollResidentMetadata = .prepare(datasource, generation: scrollResidentMetadataGeneration,
+                                          session: timelineSession?.snapshot) {
+            lookup.descriptors(in: $0)
+        }
+    }
+}
+
+extension ChatVoiceDescriptorLookup {
+    func descriptors(
+        in item: ChatViewController.Datasource,
+        budget: ChatPreparedVoiceTraversalBudget = ChatPreparedVoiceTraversalBudget(
+            maxDepth: 6,
+            maxVisitedNodes: 64
+        )
+    ) -> [VoiceMessageDescriptor] {
+        var descriptors = item.audios.compactMap {
+            descriptor(
+                audio: $0,
+                containerPrimary: item.primary,
+                sentDate: item.sentDate
+            )
+        }
+        guard !item.forwards.isEmpty else { return descriptors }
+        let forwarded = ChatPreparedVoiceTraversal.prepare(
+            roots: item.forwards,
+            budget: budget,
+            children: \.subforwards,
+            descriptors: { attachment in
+                attachment.audios.compactMap {
+                    descriptor(
+                        audio: $0,
+                        containerPrimary: item.primary,
+                        sentDate: item.sentDate
+                    )
+                }
+            }
+        )
+        descriptors.append(contentsOf: forwarded.descriptors)
+        return descriptors
+    }
+
+}
+
+extension ChatScrollResidentMetadata {
+    static func prepare(
+        _ datasource: [ChatViewController.Datasource],
+        generation: UInt64,
+        session: ChatTimelineSessionSnapshot?,
+        voiceDescriptors: (ChatViewController.Datasource) -> [VoiceMessageDescriptor] = { _ in [] }
+    ) -> ChatScrollResidentMetadata {
         let rows = datasource.enumerated().map { section, item -> ChatScrollVisibleRow in
-            let position = sessionSnapshot?.item(primary: item.primary).map(ChatTimelinePositionKey.init(message:))
+            let position = session?.item(primary: item.primary).map(ChatTimelinePositionKey.init(message:))
                 ?? ChatTimelinePositionKey(
                     primary: item.primary,
                     archivedId: item.mamArchiveCursorID,
@@ -490,47 +547,14 @@ extension ChatViewController {
                 rowKind: ChatVisiblePositionPolicy.rowKind(for: item.kind),
                 isFakeMessage: item.isFakeMessage,
                 sentDate: item.sentDate,
-                voiceDescriptors: preparedVisibleVoiceDescriptors(in: item)
+                voiceDescriptors: item.audios.isEmpty && item.forwards.isEmpty ? [] : voiceDescriptors(item)
             )
         }
-        scrollResidentMetadata = ChatScrollResidentMetadata(
-            generation: scrollResidentMetadataGeneration,
+        return ChatScrollResidentMetadata(
+            generation: generation,
             rows: rows,
             firstRealSection: datasource.firstIndex(where: { !$0.isFakeMessage }),
             lastRealSection: datasource.lastIndex(where: { !$0.isFakeMessage })
         )
     }
-
-    internal func preparedVisibleVoiceDescriptors(
-        in item: Datasource,
-        budget: ChatPreparedVoiceTraversalBudget = ChatPreparedVoiceTraversalBudget(
-            maxDepth: 6,
-            maxVisitedNodes: 64
-        )
-    ) -> [VoiceMessageDescriptor] {
-        var descriptors = item.audios.compactMap {
-            voiceMessageDescriptor(
-                audio: $0,
-                containerPrimary: item.primary,
-                sentDate: item.sentDate
-            )
-        }
-        let forwarded = ChatPreparedVoiceTraversal.prepare(
-            roots: item.forwards,
-            budget: budget,
-            children: \.subforwards,
-            descriptors: { attachment in
-                attachment.audios.compactMap {
-                    voiceMessageDescriptor(
-                        audio: $0,
-                        containerPrimary: item.primary,
-                        sentDate: item.sentDate
-                    )
-                }
-            }
-        )
-        descriptors.append(contentsOf: forwarded.descriptors)
-        return descriptors
-    }
-
 }

@@ -62,6 +62,13 @@ class InlineImagesGridView: InlineAttachmentView {
         private var didAttemptFullSourceFallback = false
         private var retainedPreviewExtent: Double?
 
+        var fitsWholeImage = false {
+            didSet {
+                if thumbnailPresentationState == .ready {
+                    contentMode = fitsWholeImage ? .scaleAspectFit : .scaleAspectFill
+                }
+            }
+        }
         var keepsThumbnailDuringFallback: Bool { retainedPreviewExtent != nil }
         var isSensitive: Bool {
             didSet {
@@ -143,7 +150,7 @@ class InlineImagesGridView: InlineAttachmentView {
             }
             clearConsent()
             thumbnailPresentationState = .ready
-            contentMode = .scaleAspectFill
+            contentMode = fitsWholeImage ? .scaleAspectFit : .scaleAspectFill
             backgroundColor = .clear
             image = delivery.image
             updateSensitiveAppearance()
@@ -356,101 +363,16 @@ class InlineImagesGridView: InlineAttachmentView {
         grid.removeAll()
     }
 
-    public func prepareGrid(_ attachments: [ImageAttachment]) -> [CGRect] {
-        var rects: [CGRect] = []
-        let halfPadding: CGFloat = 2
-        let containerSize: CGSize = frame.size
-        switch attachments
-            .count {
-        case 0: break
-        case 1:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: containerSize.width,
-                                height: containerSize.height))
-        case 2:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: containerSize.height))
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: containerSize.height))
-        case 3:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: containerSize.height))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,//halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-        case 4:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: 0,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-        default:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: 0,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 3) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: (containerSize.height / 3) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 3) - (halfPadding * 2)))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: ((containerSize.height / 3) * 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 3) - halfPadding))
-        }
-        return rects
-    }
-    
     func configure(
         _ attachments: [ImageAttachment],
         representedBy containerPrimary: String = "",
-        owner: String = ""
+        owner: String = "",
+        frames: [CGRect]? = nil
     ) {
-//        subviews.forEach { $0.removeFromSuperview() }
         resetState()
         mediaOwner = owner
-        prepareGrid(attachments).enumerated().forEach {
+        let rects = frames ?? InlineMediaGridView.standaloneFrames(sizes: attachments.map(\.size), bounds: bounds)
+        rects.enumerated().forEach {
             index, rect in
             let item = attachments[index]
             let presentationURL = item.previewUrl ?? item.url
@@ -467,6 +389,7 @@ class InlineImagesGridView: InlineAttachmentView {
                 isSensitive: item.isSensitive && !item.isSensitiveRevealed,
                 representedRequest: request
             )
+            view.fitsWholeImage = frames == nil && attachments.count == 1
             view.encryptedAttachment = item.encryptedAttachment
             view.localUploadPreviewURL = item.previewUrl.flatMap { $0.isFileURL ? $0 : nil }
             self.contentViews.append(view)
@@ -479,7 +402,8 @@ class InlineImagesGridView: InlineAttachmentView {
     func updateContent(
         _ attachments: [ImageAttachment],
         representedBy containerPrimary: String = "",
-        owner: String = ""
+        owner: String = "",
+        frames: [CGRect]? = nil
     ) {
         if attachments.isEmpty {
             resetState()
@@ -490,11 +414,12 @@ class InlineImagesGridView: InlineAttachmentView {
         guard self.views.first?.representedRequest.containerPrimary == containerPrimary,
               self.views.map(\.primary) == attachments.map(\.primary),
               self.views.count == attachments.count else {
-            configure(attachments, representedBy: containerPrimary, owner: owner)
+            configure(attachments, representedBy: containerPrimary, owner: owner, frames: frames)
             return
         }
 
-        prepareGrid(attachments).enumerated().forEach { index, rect in
+        let rects = frames ?? InlineMediaGridView.standaloneFrames(sizes: attachments.map(\.size), bounds: bounds)
+        rects.enumerated().forEach { index, rect in
             let item = attachments[index]
             let view = self.views[index]
             let presentationURL = item.previewUrl ?? item.url
@@ -505,6 +430,7 @@ class InlineImagesGridView: InlineAttachmentView {
             )
             view.frame = rect
             view.primary = item.primary
+            view.fitsWholeImage = frames == nil && attachments.count == 1
             view.encryptedAttachment = item.encryptedAttachment
             view.localUploadPreviewURL = item.previewUrl.flatMap { $0.isFileURL ? $0 : nil }
             view.isSensitive = item.isSensitive && !item.isSensitiveRevealed
@@ -669,7 +595,17 @@ class InlineImagesGridView: InlineAttachmentView {
             requestDirectImage(url, in: item)
             return true
         }
-        callback?(views.compactMap(\.sourceURL), url, item.primary, item.isSensitive)
+        // Swiping from a neighbouring photo must not bypass a tile's own reveal or download action.
+        let gallery = views.compactMap { candidate -> URL? in
+            if candidate === item { return url }
+            guard allowsAutomaticPhotos, !candidate.isSensitive, candidate.consentURL == nil,
+                  candidate.thumbnailPresentationState != .awaitingDownload,
+                  candidate.lastThumbnailError != .authenticationFailed,
+                  let source = candidate.sourceURL,
+                  !PrivacyProxyMediaRouter.shared.imageRequiresConsent(source, owner: mediaOwner) else { return nil }
+            return source
+        }
+        callback?(gallery, url, item.primary, item.isSensitive)
         return true
     }
 }

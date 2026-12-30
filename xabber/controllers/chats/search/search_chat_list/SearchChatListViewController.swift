@@ -299,7 +299,7 @@ class SearchChatListViewController: SimpleBaseViewController {
 
             let date = messageItem.date
             
-            var message: String = messageItem.body
+            var message: String = messageItem.previewBody
             
             var isAttachment: Bool = [
                 MessageStorageItem.MessageDisplayType.sticker,

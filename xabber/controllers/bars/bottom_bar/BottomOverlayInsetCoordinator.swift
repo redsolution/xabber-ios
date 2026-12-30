@@ -67,6 +67,7 @@ final class BottomOverlayInsetCoordinator {
         to scrollView: UIScrollView,
         in containerView: UIView,
         overlays: [UIView],
+        additionalFrames: [CGRect] = [],
         clearance: CGFloat = RootBottomBarInsetPolicy.clearance
     ) {
         guard let containerWindow = containerView.window,
@@ -101,7 +102,7 @@ final class BottomOverlayInsetCoordinator {
         }
         let contribution = RootBottomBarInsetPolicy.requiredBottomContribution(
             containerMaxY: containerView.bounds.maxY,
-            visibleOverlayFrames: visibleOverlayFrames,
+            visibleOverlayFrames: visibleOverlayFrames + additionalFrames,
             systemBottomContribution: systemBottomContribution,
             baselineBottomInset: baselineContentBottom,
             clearance: clearance

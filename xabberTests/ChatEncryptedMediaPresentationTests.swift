@@ -4,6 +4,38 @@ import CryptoSwift
 @testable import xabber
 
 final class ChatEncryptedMediaPresentationTests: XCTestCase {
+    func testSensitiveOverlayFitsSmallTileAndRestoresTextWhenEnlarged() throws {
+        let overlay = SensitiveMediaOverlayView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        overlay.layoutIfNeeded()
+        let stack = try XCTUnwrap(overlay.subviews.compactMap { $0 as? UIStackView }.first)
+        let visible = stack.arrangedSubviews.filter { !$0.isHidden }
+        XCTAssertEqual(visible.count, 1)
+        let action = try XCTUnwrap(visible.last)
+        XCTAssertTrue(overlay.bounds.contains(action.convert(action.bounds, to: overlay)))
+        XCTAssertNotNil(overlay.accessibilityLabel)
+
+        overlay.frame.size = CGSize(width: 280, height: 240)
+        overlay.layoutIfNeeded()
+        XCTAssertEqual(stack.arrangedSubviews.filter { !$0.isHidden }.count, 3)
+    }
+
+    func testMixedMediaPreservesReferenceOrderWithoutInventingDimensions() throws {
+        let photo = reference(id: "photo", mime: "image/png")
+        let clip = reference(id: "clip", mime: "video/mp4")
+        var metadata = try XCTUnwrap(clip.metadata)
+        metadata["width"] = 720
+        metadata["height"] = 1280
+        clip.metadata = metadata
+        let mapped = ChatViewController.mapReferenceAttachments([
+            clip, reference(id: "other", mime: "text/plain"), photo,
+            reference(id: "last", mime: "video/mp4")
+        ])
+
+        let media = ChatMediaGridItem.ordered(images: mapped.images, videos: mapped.videos)
+        XCTAssertEqual(media.map(\.primary), ["clip", "photo", "last"])
+        XCTAssertEqual(media.map(\.size), [CGSize(width: 720, height: 1280), .zero, .zero])
+    }
+
     func testNormalThumbnailLoaderAuthenticatesEncryptedBytesBeforeImageDecode() throws {
         try assertEncryptedThumbnailLoads(damageAuthenticationTag: false)
     }

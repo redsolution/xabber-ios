@@ -179,6 +179,7 @@ final class AccountPrimaryStreamBootstrapSendGate {
         let kind: PrimaryStreamStanzaKind
         let replayPolicy: PrimaryStreamReplayPolicy
         let xmlString: String
+        let regularRoute: OMEMO2OptOutPolicy.RegularRoute?
         let queuedAt: TimeInterval
         let queuedAge: TimeInterval
         let stanzaType: String?
@@ -190,16 +191,22 @@ final class AccountPrimaryStreamBootstrapSendGate {
                 return nil
             }
 
+            let element: XMPPElement
             switch root.name {
             case "iq":
-                return XMPPIQ(from: root)
+                element = XMPPIQ(from: root)
             case "message":
-                return XMPPMessage(from: root)
+                element = XMPPMessage(from: root)
             case "presence":
                 return XMPPPresence(from: root)
             default:
                 return nil
             }
+            if let regularRoute {
+                guard element.elementID == regularRoute.stanzaID else { return nil }
+                OMEMO2OptOutPolicy.bindRegularRoute(to: element, owner: regularRoute.owner, peer: regularRoute.peer)
+            }
+            return element
         }
     }
 
@@ -208,6 +215,7 @@ final class AccountPrimaryStreamBootstrapSendGate {
         let kind: PrimaryStreamStanzaKind
         let replayPolicy: PrimaryStreamReplayPolicy
         let xmlString: String
+        let regularRoute: OMEMO2OptOutPolicy.RegularRoute?
         let queuedAt: TimeInterval
         let stanzaType: String?
         let childNamespace: String?
@@ -342,6 +350,7 @@ final class AccountPrimaryStreamBootstrapSendGate {
             kind: Self.kind(for: stanza),
             replayPolicy: replayPolicy,
             xmlString: stanza.xmlString,
+            regularRoute: OMEMO2OptOutPolicy.regularRoute(of: stanza),
             queuedAt: now(),
             stanzaType: stanza.attributeStringValue(forName: "type"),
             childNamespace: Self.childNamespace(for: stanza)
@@ -370,6 +379,7 @@ final class AccountPrimaryStreamBootstrapSendGate {
                     kind: record.kind,
                     replayPolicy: record.replayPolicy,
                     xmlString: record.xmlString,
+                    regularRoute: record.regularRoute,
                     queuedAt: record.queuedAt,
                     queuedAge: max(0, drainTime - record.queuedAt),
                     stanzaType: record.stanzaType,

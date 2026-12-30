@@ -144,6 +144,29 @@ struct ChatCollectionPrefetchContactReference: Hashable {
 }
 
 struct ChatCollectionPrefetchItem: Hashable {
+    enum Media: Hashable {
+        case image(ChatCollectionPrefetchImageReference)
+        case video(ChatCollectionPrefetchVideoReference)
+
+        init(_ item: ChatMediaGridItem) {
+            let size = ChatCollectionPrefetchSize(width: item.size.width, height: item.size.height)
+            switch item {
+            case .image(let image):
+                self = .image(.init(primary: image.primary, url: image.url, previewURL: image.previewUrl,
+                                    size: size, encryptedAttachment: image.encryptedAttachment))
+            case .video(let video):
+                self = .video(.init(primary: video.primary, url: video.url, previewURL: video.previewUrl, size: size))
+            }
+        }
+
+        var sourceSize: CGSize {
+            switch self {
+            case .image(let image): return image.size?.cgSize ?? .zero
+            case .video(let video): return video.size?.cgSize ?? .zero
+            }
+        }
+    }
+
     let messagePrimary: String
     let owner: String
     let jid: String
@@ -152,8 +175,10 @@ struct ChatCollectionPrefetchItem: Hashable {
     let avatarEntityIdentity: String
     let avatarDisplayName: String
     let sticker: ChatCollectionPrefetchImageReference?
-    let images: [ChatCollectionPrefetchImageReference]
-    let videos: [ChatCollectionPrefetchVideoReference]
+    let media: [Media]
+    let measuredSizes: [ChatCollectionPrefetchSize]
+    let mediaMaxWidth: CGFloat?
+    let hasCaption: Bool
     let locations: [ChatCollectionPrefetchLocationReference]
     let contacts: [ChatCollectionPrefetchContactReference]
 
@@ -165,8 +190,12 @@ struct ChatCollectionPrefetchItem: Hashable {
         avatarEntityIdentity: String? = nil,
         avatarDisplayName: String? = nil,
         sticker: ChatCollectionPrefetchImageReference? = nil,
-        images: [ChatCollectionPrefetchImageReference],
-        videos: [ChatCollectionPrefetchVideoReference],
+        media: [ChatMediaGridItem]? = nil,
+        measuredGrid: ChatMediaGridLayout = .empty,
+        mediaMaxWidth: CGFloat? = nil,
+        hasCaption: Bool = false,
+        images: [ChatCollectionPrefetchImageReference] = [],
+        videos: [ChatCollectionPrefetchVideoReference] = [],
         locations: [ChatCollectionPrefetchLocationReference],
         contacts: [ChatCollectionPrefetchContactReference]
     ) {
@@ -177,8 +206,21 @@ struct ChatCollectionPrefetchItem: Hashable {
         self.avatarEntityIdentity = avatarEntityIdentity ?? ""
         self.avatarDisplayName = avatarDisplayName ?? jid
         self.sticker = sticker
-        self.images = images
-        self.videos = videos
+        let limit = ChatMediaGridLayoutCalculator.visibleLimit
+        if let media {
+            self.media = media.prefix(limit).map(Media.init)
+        } else {
+            let photos = images.prefix(limit).map(Media.image)
+            self.media = photos + videos.prefix(limit - photos.count).map(Media.video)
+        }
+        if !measuredGrid.frames.isEmpty,
+           measuredGrid.matches(sizes: self.media.map(\.sourceSize), maxWidth: mediaMaxWidth, hasCaption: hasCaption) {
+            self.measuredSizes = measuredGrid.frames.map { .init(width: $0.width, height: $0.height) }
+        } else {
+            self.measuredSizes = []
+        }
+        self.mediaMaxWidth = mediaMaxWidth
+        self.hasCaption = hasCaption
         self.locations = locations
         self.contacts = contacts
     }
@@ -202,7 +244,7 @@ struct ChatCollectionPrefetchContext {
     init(
         locationSnapshotSize: ChatCollectionPrefetchSize,
         mediaContainerSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: 220, height: 220),
-        avatarSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: 32, height: 32),
+        avatarSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: NativeGlassBarStyle.buttonSize, height: NativeGlassBarStyle.buttonSize),
         contactAvatarSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: 36, height: 36),
         screenScale: Double = 2,
         traitStyle: ChatThumbnailTraitStyle = .unspecified
@@ -378,33 +420,30 @@ enum ChatCollectionPrefetchPlanner {
             ))
         }
 
-        let imageFrames = mediaFrames(count: item.images.count, containerSize: context.mediaContainerSize)
-        item.images.enumerated().forEach { index, image in
-            guard let url = image.previewURL ?? image.url else { return }
-            guard item.allowsAutomaticPhotos || url.isFileURL || url.scheme?.lowercased() == "data" else { return }
-            resources.insert(.image(
-                identity: identity(.image, messagePrimary: item.messagePrimary, referencePrimary: image.primary),
-                request: imageRequest(
-                    url: url,
-                    displaySize: displaySize(at: index, in: imageFrames, fallback: context.mediaContainerSize),
-                    context: context,
-                    encryptedAttachment: url == image.url && image.previewURL?.isFileURL != true
-                        ? image.encryptedAttachment : nil,
-                    owner: item.owner
-                )
-            ))
-        }
-
-        let videoFrames = mediaFrames(
-            count: item.videos.count,
-            containerSize: videoContainerSize(for: item.videos, fallback: context.mediaContainerSize)
-        )
-        item.videos.enumerated().forEach { index, video in
-            guard let url = video.previewURL else { return }
-            resources.insert(.videoPreview(
-                identity: identity(.videoPreview, messagePrimary: item.messagePrimary, referencePrimary: video.primary),
-                request: imageRequest(url: url, displaySize: displaySize(at: index, in: videoFrames, fallback: context.mediaContainerSize), context: context, owner: item.owner)
-            ))
+        let sizes = mediaSizes(for: item, context: context)
+        for (media, displaySize) in zip(item.media, sizes) {
+            switch media {
+            case .image(let image):
+                guard let url = image.previewURL ?? image.url else { continue }
+                guard item.allowsAutomaticPhotos || url.isFileURL || url.scheme?.lowercased() == "data" else { continue }
+                resources.insert(.image(
+                    identity: identity(.image, messagePrimary: item.messagePrimary, referencePrimary: image.primary),
+                    request: imageRequest(
+                        url: url,
+                        displaySize: displaySize,
+                        context: context,
+                        encryptedAttachment: url == image.url && image.previewURL?.isFileURL != true
+                            ? image.encryptedAttachment : nil,
+                        owner: item.owner
+                    )
+                ))
+            case .video(let video):
+                guard let url = video.previewURL else { continue }
+                resources.insert(.videoPreview(
+                    identity: identity(.videoPreview, messagePrimary: item.messagePrimary, referencePrimary: video.primary),
+                    request: imageRequest(url: url, displaySize: displaySize, context: context, owner: item.owner)
+                ))
+            }
         }
 
         if item.avatarURL != nil || item.avatarEntityIdentity.isNotEmpty {
@@ -476,76 +515,17 @@ enum ChatCollectionPrefetchPlanner {
         )
     }
 
-    private static func displaySize(
-        at index: Int,
-        in frames: [CGRect],
-        fallback: ChatCollectionPrefetchSize
-    ) -> ChatCollectionPrefetchSize {
-        guard frames.indices.contains(index) else {
-            return fallback
-        }
-        return ChatCollectionPrefetchSize(
-            width: Double(max(1, frames[index].width)),
-            height: Double(max(1, frames[index].height))
+    private static func mediaSizes(
+        for item: ChatCollectionPrefetchItem,
+        context: ChatCollectionPrefetchContext
+    ) -> [ChatCollectionPrefetchSize] {
+        if item.measuredSizes.count == item.media.count { return item.measuredSizes }
+        let grid = ChatMediaGridLayoutCalculator.layout(
+            sizes: item.media.map(\.sourceSize),
+            maxWidth: item.mediaMaxWidth ?? CGFloat(context.mediaContainerSize.width),
+            hasCaption: item.hasCaption
         )
-    }
-
-    private static func mediaFrames(
-        count: Int,
-        containerSize: ChatCollectionPrefetchSize
-    ) -> [CGRect] {
-        guard count > 0 else { return [] }
-        let halfPadding: CGFloat = 2
-        let width = CGFloat(containerSize.width)
-        let height = CGFloat(containerSize.height)
-        switch count {
-        case 1:
-            return [CGRect(x: 0, y: 0, width: width, height: height)]
-        case 2:
-            return [
-                CGRect(x: 0, y: 0, width: (width / 2) - halfPadding, height: height),
-                CGRect(x: (width / 2) + halfPadding, y: 0, width: (width / 2) - halfPadding, height: height)
-            ]
-        case 3:
-            return [
-                CGRect(x: 0, y: 0, width: (width / 2) - halfPadding, height: height),
-                CGRect(x: (width / 2) + halfPadding, y: 0, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding),
-                CGRect(x: (width / 2) + halfPadding, y: (height / 2) + halfPadding, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding)
-            ]
-        case 4:
-            return [
-                CGRect(x: 0, y: 0, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding),
-                CGRect(x: (width / 2) + halfPadding, y: 0, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding),
-                CGRect(x: 0, y: (height / 2) + halfPadding, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding),
-                CGRect(x: (width / 2) + halfPadding, y: (height / 2) + halfPadding, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding)
-            ]
-        default:
-            return [
-                CGRect(x: 0, y: 0, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding),
-                CGRect(x: 0, y: (height / 2) + halfPadding, width: (width / 2) - halfPadding, height: (height / 2) - halfPadding),
-                CGRect(x: (width / 2) + halfPadding, y: 0, width: (width / 2) - halfPadding, height: (height / 3) - halfPadding),
-                CGRect(x: (width / 2) + halfPadding, y: (height / 3) + halfPadding, width: (width / 2) - halfPadding, height: (height / 3) - (halfPadding * 2)),
-                CGRect(x: (width / 2) + halfPadding, y: ((height / 3) * 2) + halfPadding, width: (width / 2) - halfPadding, height: (height / 3) - halfPadding)
-            ]
-        }
-    }
-
-    private static func videoContainerSize(
-        for videos: [ChatCollectionPrefetchVideoReference],
-        fallback: ChatCollectionPrefetchSize
-    ) -> ChatCollectionPrefetchSize {
-        guard videos.isNotEmpty, videos.allSatisfy({ $0.size != nil }) else {
-            return fallback
-        }
-        let layoutMaximum = max(1, fallback.width + 4)
-        let width = max(1, min(videos.compactMap(\.size?.width).max() ?? layoutMaximum, layoutMaximum) - 4)
-        let height = max(
-            1,
-            videos.compactMap(\.size?.height).reduce(0) { result, height in
-                result + min(height, layoutMaximum) + 4
-            } - 4
-        )
-        return ChatCollectionPrefetchSize(width: width, height: height)
+        return grid.frames.map { .init(width: $0.width, height: $0.height) }
     }
 
     private static func identity(
@@ -689,7 +669,10 @@ final class ChatCollectionContentPrefetcher: ChatCollectionContentPrefetching {
 }
 
 extension ChatViewController.Datasource {
-    var collectionPrefetchItem: ChatCollectionPrefetchItem {
+    func collectionPrefetchItem(
+        measuredGrid: ChatMediaGridLayout,
+        mediaMaxWidth: CGFloat
+    ) -> ChatCollectionPrefetchItem {
         let sticker: ChatCollectionPrefetchImageReference?
         if case .sticker(let attachment) = kind {
             sticker = ChatCollectionPrefetchImageReference(
@@ -714,25 +697,10 @@ extension ChatViewController.Datasource {
                 : "",
             avatarDisplayName: groupchatAuthorNickname,
             sticker: sticker,
-            images: images.map {
-                ChatCollectionPrefetchImageReference(
-                    primary: $0.primary,
-                    url: $0.url,
-                    previewURL: $0.previewUrl,
-                    encryptedAttachment: $0.encryptedAttachment
-                )
-            },
-            videos: videos.map {
-                ChatCollectionPrefetchVideoReference(
-                    primary: $0.primary,
-                    url: $0.url,
-                    previewURL: $0.previewUrl,
-                    size: ChatCollectionPrefetchSize(
-                        width: Double($0.size.width),
-                        height: Double($0.size.height)
-                    )
-                )
-            },
+            media: ChatMediaGridItem.ordered(images: images, videos: videos),
+            measuredGrid: measuredGrid,
+            mediaMaxWidth: mediaMaxWidth,
+            hasCaption: hasMediaCaption,
             locations: locations.map {
                 ChatCollectionPrefetchLocationReference(
                     primary: $0.primary,
@@ -760,22 +728,35 @@ extension ChatViewController.Datasource {
 extension ChatViewController {
     internal func chatCollectionPrefetchItem(at indexPath: IndexPath) -> ChatCollectionPrefetchItem? {
         guard let message = datasourceItem(at: indexPath) else { return nil }
-        var item = message.collectionPrefetchItem
+        let flowLayout = messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout
+        let width = flowLayout?.itemWidth ?? messagesCollectionView.bounds.width
+        let grid: ChatMediaGridLayout = message.images.isEmpty && message.videos.isEmpty
+            ? .empty
+            : flowLayout?.cache.layout(forPrimary: message.primary)?.mediaGrid ?? .empty
+        var item = message.collectionPrefetchItem(
+            measuredGrid: grid,
+            mediaMaxWidth: Self.prefetchMediaWidth(itemWidth: width, reservesAvatarSpace: message.reservesAvatarSpace)
+        )
         item.allowsAutomaticPhotos = message.isOutgoing || DataStoragePreferences.shared.photos(DataStorageChatKind(conversationType: conversationType))
         return item
+    }
+
+    private static func prefetchMediaWidth(itemWidth: CGFloat, reservesAvatarSpace: Bool) -> CGFloat {
+        let outerWidth = ChatMessageLayoutCalculator.mediaMaxWidth(
+            itemWidth: itemWidth, reservesAvatarSpace: reservesAvatarSpace
+        )
+        return max(1, outerWidth - 4)
     }
 
     internal func chatCollectionPrefetchContext() -> ChatCollectionPrefetchContext {
         let flowLayout = messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout
         let layoutWidth = flowLayout?.itemWidth ?? messagesCollectionView.bounds.width
-        // ChatMessageLayoutCalculator subtracts 76 points from the item width,
-        // caps a top-level message at 420, then the media view removes 4 points.
-        let width = max(1, min(420, layoutWidth - 76) - 4)
+        let width = Self.prefetchMediaWidth(itemWidth: layoutWidth, reservesAvatarSpace: false)
         let mediaSize = ChatCollectionPrefetchSize(width: Double(width), height: Double(width))
         return ChatCollectionPrefetchContext(
             locationSnapshotSize: mediaSize,
             mediaContainerSize: mediaSize,
-            avatarSize: ChatCollectionPrefetchSize(width: 32, height: 32),
+            avatarSize: ChatCollectionPrefetchSize(width: NativeGlassBarStyle.buttonSize, height: NativeGlassBarStyle.buttonSize),
             contactAvatarSize: ChatCollectionPrefetchSize(width: 36, height: 36),
             screenScale: Double(view.window?.screen.scale ?? UIScreen.main.scale),
             traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle)

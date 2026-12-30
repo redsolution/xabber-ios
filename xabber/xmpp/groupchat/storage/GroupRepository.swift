@@ -34,10 +34,50 @@ final class GroupRepository {
         let groupPrimary: String
     }
 
+    // A cold start or cache eviction simply triggers an authoritative read.
+    // An individual profile, presence or group details update is never a list refresh.
+    private static let memberRefreshDates = NSCache<NSString, NSDate>()
     private let realm: Realm
+    private let now: () -> Date
 
-    init(realm: Realm) {
+    init(realm: Realm, now: @escaping () -> Date = Date.init) {
         self.realm = realm
+        self.now = now
+    }
+
+    func needsMemberRefresh(owner: String, groupJID: String) throws -> Bool {
+        let context = try makeContext(owner: owner, groupJID: groupJID)
+        guard allowsActiveState(context),
+              let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: context.groupPrimary),
+              snapshot.parentJID?.isEmpty != false,
+              snapshot.lifecycleStateRaw != GroupLifecycleState.inactive.rawValue else { return false }
+        guard let date = Self.memberRefreshDates.object(forKey: memberRefreshKey(context)) else { return true }
+        let age = now().timeIntervalSince(date as Date)
+        guard age >= 0, age < 300 else { return true }
+        let active = realm.objects(GroupMemberStorageItem.self).filter(
+            "groupPrimary == %@ AND (roleRaw == nil OR roleRaw != %@)",
+            context.groupPrimary, GroupMemberRole.none.rawValue
+        ).count
+        return active == 0 || active < (snapshot.memberCount ?? 0)
+    }
+
+    private func memberRefreshKey(_ context: Context) -> NSString {
+        let config = realm.configuration
+        let database = config.inMemoryIdentifier ?? config.fileURL?.absoluteString ?? ""
+        return "\(database.utf8.count):\(database)|\(context.groupPrimary)" as NSString
+    }
+
+    private func recordMemberRefresh(_ members: [GroupMember], context: Context) {
+        let expected = realm.object(
+            ofType: GroupSnapshotStorageItem.self, forPrimaryKey: context.groupPrimary
+        )?.memberCount ?? 0
+        let active = members.lazy.filter { $0.role != .some(.none) }.count
+        let key = memberRefreshKey(context)
+        guard active > 0, active >= expected else {
+            Self.memberRefreshDates.removeObject(forKey: key)
+            return
+        }
+        Self.memberRefreshDates.setObject(now() as NSDate, forKey: key)
     }
 
     @discardableResult
@@ -68,6 +108,7 @@ final class GroupRepository {
             }
             self.replaceSnapshot(item, with: snapshot)
             if existingItem == nil {
+                Self.memberRefreshDates.removeObject(forKey: self.memberRefreshKey(context))
                 self.realm.add(item, update: .error)
             }
         }
@@ -107,6 +148,7 @@ final class GroupRepository {
             }
             self.apply(patch, to: item)
             if existingItem == nil {
+                Self.memberRefreshDates.removeObject(forKey: self.memberRefreshKey(context))
                 self.realm.add(item, update: .error)
             }
         }
@@ -136,6 +178,9 @@ final class GroupRepository {
             if state == .none || (state == .wait && previousState != .wait) {
                 self.deleteGroupState(context)
             }
+        }
+        if state != .both {
+            Self.memberRefreshDates.removeObject(forKey: memberRefreshKey(context))
         }
     }
 
@@ -178,6 +223,7 @@ final class GroupRepository {
             self.realm.add(item, update: .error)
             self.realm.add(replacement, update: .error)
         }
+        Self.memberRefreshDates.removeObject(forKey: memberRefreshKey(context))
     }
 
     /// Admits a server-returned group snapshot and its self membership as one
@@ -210,6 +256,7 @@ final class GroupRepository {
         }
         let memberReplacements = members?.map { makeMember($0, context: context) }
         var result = GroupRepositoryAdmissionResult.admitted
+        var resetMemberRefreshDate = false
         try write {
             let previousStateRaw = self.realm.object(
                 ofType: GroupSelfMembershipStorageItem.self,
@@ -225,6 +272,7 @@ final class GroupRepository {
             }
             if state == .wait, previousState != .wait {
                 self.deleteGroupState(context)
+                resetMemberRefreshDate = true
             }
             self.upsertMembership(
                 state,
@@ -233,6 +281,7 @@ final class GroupRepository {
             )
             guard state != .none else {
                 self.deleteGroupState(context)
+                resetMemberRefreshDate = true
                 return
             }
             let existingItem = self.realm.object(
@@ -247,6 +296,7 @@ final class GroupRepository {
             }
             self.replaceSnapshot(item, with: snapshot)
             if existingItem == nil {
+                resetMemberRefreshDate = true
                 self.realm.add(item, update: .error)
             }
             if let memberReplacements {
@@ -264,6 +314,11 @@ final class GroupRepository {
                 )
             }
             try additionalMutation?(self.realm)
+        }
+        if result == .admitted, state != .none, let members {
+            recordMemberRefresh(members, context: context)
+        } else if resetMemberRefreshDate {
+            Self.memberRefreshDates.removeObject(forKey: memberRefreshKey(context))
         }
         return result
     }
@@ -305,6 +360,9 @@ final class GroupRepository {
                 .filter("groupPrimary == %@", context.groupPrimary)
             self.realm.delete(current)
             self.realm.add(replacements, update: .error)
+        }
+        if result == .applied {
+            recordMemberRefresh(members, context: context)
         }
         return result
     }
@@ -595,6 +653,9 @@ final class GroupRepository {
                         .filter("groupPrimary == %@", terminalContext.groupPrimary)
                 )
             }
+        }
+        for context in terminalContexts {
+            Self.memberRefreshDates.removeObject(forKey: memberRefreshKey(context))
         }
     }
 
@@ -1173,6 +1234,7 @@ struct GroupRepositoryProjection: Equatable, Sendable {
     let state: GroupViewState
     let selfMemberID: String?
     let capabilities: GroupCapabilities
+    var groupPrimary: String? = nil
 }
 
 /// Immutable list row exposed to UI and orchestration layers. Realm identity
@@ -1353,7 +1415,8 @@ extension GroupRepository {
             capabilities: GroupCapabilities.derive(
                 role: selfMember?.role,
                 permissionSet: personalPermissions
-            )
+            ),
+            groupPrimary: context.groupPrimary
         )
     }
 

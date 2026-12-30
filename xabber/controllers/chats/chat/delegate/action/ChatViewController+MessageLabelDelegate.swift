@@ -59,7 +59,7 @@ extension ChatViewController: MessageLabelDelegate {
         didSelectURL(url, displayText: "")
     }
 
-    func didSelectURL(_ url: URL, displayText: String) {
+    private func openExternalURL(_ url: URL, displayText: String) {
         let target = SettingManager.shared.isLinkTrackingRemovalEnabled
             ? LinkTrackingSanitizer.stripTracking(from: url)
             : url
@@ -81,6 +81,24 @@ extension ChatViewController: MessageLabelDelegate {
                     UIApplication.shared.open(target, options: [:]) { (_) in }
                 }
             }
+        }
+    }
+
+    func didSelectURL(_ url: URL, displayText: String) {
+        if let scheme = url.scheme?.lowercased(), ["xmpp", "xabber"].contains(scheme) {
+            if let route = ChatLinkTarget(url.absoluteString) { openInlineLink(route) }
+            return
+        }
+        guard ChatInlineLinks.isWebURL(url) else { return }
+        openExternalURL(url, displayText: displayText)
+    }
+
+    func didSelectMention(_ url: URL) {
+        guard let route = ChatLinkTarget(url.absoluteString) else { return }
+        if case .chat(let jid, _) = route {
+            openInlineLink(.profile(jid))
+        } else {
+            openInlineLink(route)
         }
     }
 }

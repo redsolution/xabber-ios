@@ -4,6 +4,31 @@ import XCTest
 final class LocalizationCatalogTests: XCTestCase {
     private let supportedLocales = Set(SupportedLanguage.allCases.map(\.rawValue))
 
+    func testMentionActionsAndPreviewAreTranslatedInEverySupportedLanguage() throws {
+        let keys = [
+            "chat_mention__found", "chat_mention__all_members", "chat_mention__all_forbidden",
+            "chat_message__action_mention", "notifications__mention__title_format",
+            "notifications__mention__unknown_author", "notifications__mention__unknown_group",
+            "notifications__search__unavailable", "notifications__search__retry",
+            "notifications__mention__not_loaded", "notifications__mention__expand", "notifications__mention__collapse"
+        ]
+        for locale in supportedLocales {
+            let translations = try strings(locale: locale)
+            for key in keys {
+                let value = try XCTUnwrap(translations[key], "\(locale)/\(key)")
+                XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            for key in ["notifications__selection_count", "notifications__delete_selection_local",
+                        "notifications__delete_selection_failed"] {
+                let pattern = try XCTUnwrap(translations[key])
+                XCTAssertTrue(String(format: pattern, "42").contains("42"), locale)
+            }
+            let title = try XCTUnwrap(translations["notifications__mention__title_format"])
+            let formatted = String(format: title, "Ada", "Open iOS")
+            XCTAssertTrue(formatted.contains("Ada") && formatted.contains("Open iOS"), locale)
+        }
+    }
+
     func testCompiledAppAndExtensionContainOnlySupportedLocalizations() throws {
         let extensionBundle = try pushExtensionBundle()
 

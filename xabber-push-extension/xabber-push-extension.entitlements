@@ -4,11 +4,11 @@
 <dict>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.xabber.ios</string>
+		<string>group.$(XABBER_APP_BUNDLE_IDENTIFIER)</string>
 	</array>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)xabber.ios</string>
+		<string>$(AppIdentifierPrefix)$(XABBER_APP_BUNDLE_IDENTIFIER)</string>
 	</array>
 </dict>
 </plist>

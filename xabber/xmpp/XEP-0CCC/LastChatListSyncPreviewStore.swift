@@ -26,6 +26,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
     let conversationPrimary: String
     let lastMessageID: String
     let text: String
+    let formatting: ChatListFormatting?
     let isSystemMessage: Bool
     let isAttachment: Bool
     let groupchatNickname: String?
@@ -37,6 +38,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
         conversationPrimary: String,
         lastMessageID: String,
         text: String,
+        formatting: ChatListFormatting? = nil,
         isSystemMessage: Bool = false,
         isAttachment: Bool = false,
         groupchatNickname: String? = nil,
@@ -47,6 +49,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
         self.conversationPrimary = conversationPrimary
         self.lastMessageID = lastMessageID
         self.text = text
+        self.formatting = formatting
         self.isSystemMessage = isSystemMessage
         self.isAttachment = isAttachment
         self.groupchatNickname = groupchatNickname
@@ -55,7 +58,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
     }
 }
 
-enum LastChatAttachmentPreviewKind: CaseIterable, Equatable, Sendable {
+enum LastChatAttachmentPreviewKind: String, CaseIterable, Equatable, Sendable, Codable {
     case photo
     case video
     case file
@@ -95,24 +98,6 @@ enum LastChatAttachmentPreviewFormatter {
             let count = attachmentKinds.filter { $0 == kind }.count
             return count > 0 ? localizedText(kind: kind, count: count) : nil
         }.joined(separator: ", ")
-    }
-
-    static func normalizedCaption(
-        _ body: String?,
-        fallbackURIs: Set<String>
-    ) -> String? {
-        guard let body else { return nil }
-        let normalizedFallbacks = Set(fallbackURIs.compactMap { value -> String? in
-            let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isNotEmpty ? value : nil
-        })
-        let remainingLines = body.components(separatedBy: .newlines).filter { line in
-            let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isNotEmpty && !normalizedFallbacks.contains(value)
-        }
-        let caption = remainingLines.joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return caption.isNotEmpty ? caption : nil
     }
 
     private static func localizedText(
@@ -575,28 +560,23 @@ enum LastChatListSyncPreviewParser {
                     $0, name: "voice-message", namespace: "https://xabber.com/protocol/voice-messages"
                 )
             }
-        let isSystemMessage = presentationRoots.containsElement {
-            isSystemPayload($0)
-        }
-        let groupAuthor = isSystemMessage
-            ? nil
-            : groupAuthorProjection(in: messageElement)
+        // A group event belongs to the message, never to a reference or attachment.
+        // Match the archived event policy used when sync materializes the same row.
+        let message = XMPPMessage(from: messageElement)
+        let isSystemMessage = parseSystemMessageMetadata(message, source: .mam) != nil ||
+            hasGroupInvitation(in: message) ||
+            presentationRoots.containsElement(matching: isSystemPayload)
+        let groupAuthor = isSystemMessage ? nil : groupAuthorProjection(in: message)
 
         let wireBody = SCEReceivePolicy.children(
             of: messageElement, named: "body", xmlns: "jabber:client"
         ).first?.stringValue
-        let bodyWithoutReferenceFallbacks = wireBody.map {
-            $0.xmlEscaping(reverse: false).excludeFromBody(
-                referenceElements,
-                groupchat: nil
-            )
+        let caption = wireBody.flatMap { raw in
+            let display = chatListDisplayBody(raw, references: referenceElements)
+            return ChatListFormatting.caption(display.text, references: isSystemMessage ? [] : display.runs,
+                                              fallbackURIs: fallbackURIs)
         }
-        let body = normalizedText(
-            LastChatAttachmentPreviewFormatter.normalizedCaption(
-                bodyWithoutReferenceFallbacks,
-                fallbackURIs: fallbackURIs
-            )
-        )
+        let body = normalizedText(caption?.text)
         let text: String
         if let body {
             text = body
@@ -648,6 +628,7 @@ enum LastChatListSyncPreviewParser {
             conversationPrimary: conversationPrimary,
             lastMessageID: lastMessageID,
             text: text,
+            formatting: caption?.formatting?.clipped(to: text),
             isSystemMessage: isSystemMessage,
             isAttachment: hasAttachment,
             groupchatNickname: groupAuthor?.nickname,
@@ -679,23 +660,21 @@ enum LastChatListSyncPreviewParser {
             SCEReceivePolicy.matches(element, name: "media-sharing", namespace: "urn:xmpp:sims:1")
     }
 
+    private static func hasGroupInvitation(in message: XMPPMessage) -> Bool {
+        let invites = SCEReceivePolicy.children(of: message, named: "invite", xmlns: GroupProtocolNamespace.groups)
+        guard invites.count == 1, let invite = try? GroupProtocolCodec.decodeInvite(invites[0]),
+              case .message = invite else { return false }
+        return true
+    }
+
     private static func isSystemPayload(_ element: DDXMLElement) -> Bool {
-        let pairs = [
-            ("event", "https://xabber.com/protocol/groups"),
-            ("invite", "https://xabber.com/protocol/groups"),
-            ("system-message", "https://xabber.com/protocol/groups"),
-            ("system-message", "https://xabber.com/protocol/groups#system-message"),
-            ("system-message", "https://xabber.com/protocol/system-message"),
-            ("apply-to", "urn:xmpp:fasten:0")
-        ]
-        return pairs.contains { name, namespace in
-            SCEReceivePolicy.matches(element, name: name, namespace: namespace)
-        }
+        SCEReceivePolicy.matches(element, name: "event", namespace: GroupProtocolNamespace.groups) ||
+            SCEReceivePolicy.matches(element, name: "system-message", namespace: "https://xabber.com/protocol/system-message") ||
+            SCEReceivePolicy.matches(element, name: "apply-to", namespace: "urn:xmpp:fasten:0")
     }
 
     private static func isPresentationPayload(_ element: DDXMLElement) -> Bool {
         isFilePayload(element) || isSystemPayload(element) ||
-            SCEReceivePolicy.matches(element, name: "x", namespace: "https://xabber.com/protocol/groups") ||
             SCEReceivePolicy.matches(element, name: "voice-message", namespace: "https://xabber.com/protocol/voice-messages") ||
             SCEReceivePolicy.matches(element, name: "geoloc", namespace: "http://jabber.org/protocol/geoloc") ||
             SCEReceivePolicy.matches(element, name: "contact", namespace: "https://xabber.com/protocol/contact-sharing")
@@ -706,10 +685,7 @@ enum LastChatListSyncPreviewParser {
         let colorKey: String
     }
 
-    private static func groupAuthorProjection(
-        in messageElement: DDXMLElement
-    ) -> GroupAuthorProjection? {
-        let message = XMPPMessage(from: messageElement)
+    private static func groupAuthorProjection(in message: XMPPMessage) -> GroupAuthorProjection? {
         guard let user = groupchatUserElement(from: message) else {
             return nil
         }
@@ -732,7 +708,7 @@ enum LastChatListSyncPreviewParser {
         )
     }
 
-    private static func attachmentKind(
+    static func attachmentKind(
         in reference: DDXMLElement
     ) -> LastChatAttachmentPreviewKind? {
         let payloads = (reference.children ?? []).compactMap { $0 as? DDXMLElement }

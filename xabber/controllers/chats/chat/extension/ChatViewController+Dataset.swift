@@ -61,6 +61,17 @@ struct ChatDatasourceSnapshot {
             hasDuplicateArchivedIds
     }
 
+    func hasSamePrimaryOrder(as other: Self) -> Bool {
+        guard items.count == other.items.count else { return false }
+        // The committed snapshot normally shares the same index storage.
+        // A duplicate key loses its previous position in the index.
+        if !hasDuplicatePrimaries, !other.hasDuplicatePrimaries,
+           primaryIndex.count == items.count, other.primaryIndex.count == items.count {
+            return primaryIndex == other.primaryIndex
+        }
+        return items.elementsEqual(other.items) { $0.primary == $1.primary }
+    }
+
     init(items: [ChatViewController.Datasource]) {
         self.items = items
         var primaryIndex: [String: Int] = [:]
@@ -301,7 +312,7 @@ struct SavedMessageDisplayPolicy {
             .tint700
         let references = presentation.visibleReferences.compactMap { reference -> ChatAttributedBodyReference? in
             guard !reference.isLocallyHiddenByReport,
-                  reference.kind == .markup || reference.kind == .mention else {
+                  [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil
             }
             return ChatAttributedBodyReference(
@@ -959,6 +970,8 @@ struct ChatMessageDisplaySnapshot {
         var visibleReferences = presentation.visibleReferences.map(ChatMessageReferenceSnapshot.init)
         if let storedSticker {
             visibleReferences.append(ChatMessageReferenceSnapshot(storedSticker))
+        } else if presentation.visibleBody.utf8.elementsEqual(item.body.utf8) {
+            visibleReferences.append(contentsOf: item.storedDisplayMarkup(includePreviews: true).map(ChatMessageReferenceSnapshot.init))
         }
         let visibleForwards = presentation.visibleForwards.map { ChatMessageForwardSnapshot($0) }
         self.presentation = Presentation(
@@ -1134,7 +1147,7 @@ struct ChatMessageDisplaySnapshot {
         let mentionColor = AccountColorManager.shared.palette(for: authorJid).tint700
         let formattedReferences = references.compactMap { reference -> ChatAttributedBodyReference? in
             guard (!skipsHiddenReferences || !reference.isLocallyHiddenByReport),
-                  reference.kind == .markup || reference.kind == .mention else {
+                  [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil
             }
             switch reference.kind {
@@ -1145,11 +1158,12 @@ struct ChatMessageDisplaySnapshot {
                     destination: reference.metadata?["uri"] as? String ?? reference.url,
                     color: mentionColor
                 )
-            case .markup:
+            case .markup, .quote:
                 return .markup(
                     begin: reference.begin,
                     end: reference.end,
                     styles: reference.metadata?["styles"] as? [String] ?? [],
+                    structure: reference.kind == .quote ? ["quote": "1"] : MessageMarkup.fields(in: reference.metadata),
                     destination: reference.metadata?["uri"] as? String ?? reference.url
                 )
             default:
@@ -1161,7 +1175,8 @@ struct ChatMessageDisplaySnapshot {
             references: formattedReferences,
             attributes: attributes,
             searchedText: searchedText,
-            searchedTextColor: searchedTextColor
+            searchedTextColor: searchedTextColor,
+            spoilerMode: .timeline
         )
     }
 
@@ -1330,6 +1345,7 @@ enum ChatDatasourceMappingPurpose {
 }
 
 struct ChatDatasourceMappingContext {
+    var archiveBase: (snapshot: ChatDatasourceSnapshot, generation: UInt64, session: ChatTimelineSessionSnapshot?)? = nil
     let owner: String
     let jid: String
     let conversationType: ClientSynchronizationManager.ConversationType
@@ -1596,7 +1612,63 @@ enum ChatWidthTransitionBoundsAdjustmentPolicy {
     }
 }
 
+/// Indexes refer to the old snapshot for deletes/reloads and the new one for
+/// inserts. Only a single, ordered overlap is safe for an archive page.
+struct ChatArchivePageUpdate {
+    let generation: UInt64
+    let snapshot: ChatDatasourceSnapshot
+    let deletes: IndexSet
+    let inserts: IndexSet
+    let reloads: IndexSet
+
+    let sizes: [CGSize]?
+    let scrollMetadata: ChatScrollResidentMetadata
+
+    init?(previous: ChatDatasourceSnapshot, generation: UInt64,
+          items: [ChatViewController.Datasource], layouts: ChatMessageLayoutSnapshot = .empty,
+          session: ChatTimelineSessionSnapshot? = nil,
+          voiceDescriptors: (ChatViewController.Datasource) -> [VoiceMessageDescriptor] = { _ in [] }) {
+        guard !previous.items.isEmpty, !previous.hasDuplicatePrimaries, !items.isEmpty else { return nil }
+        let next = ChatDatasourceSnapshot(items: items)
+        guard !next.hasDuplicatePrimaries,
+              let start = previous.items.firstIndex(where: { !$0.isFakeMessage && next.primaryIndex[$0.primary] != nil }),
+              let destination = next.primaryIndex[previous.items[start].primary] else { return nil }
+        let prefix = start == destination ? start : 0
+        let oldStart = start - prefix
+        let newStart = destination - prefix
+        let length = min(previous.items.count - oldStart, items.count - newStart)
+        var changed = IndexSet()
+        for offset in 0..<length {
+            let index = oldStart + offset
+            let old = previous.items[index]
+            let new = items[newStart + offset]
+            guard old.primary == new.primary || (old.isFakeMessage && new.isFakeMessage) else { return nil }
+            if case .attributedText(let lhs) = old.kind, case .attributedText(let rhs) = new.kind,
+               !lhs.isEqual(to: rhs) {
+                changed.insert(index)
+                continue
+            }
+            if old.primary != new.primary || !ChatDatasourceStableIdentity.matches(old, new) ||
+                old.tailed != new.tailed || old.isOutgoing != new.isOutgoing ||
+                old.attributedAuthor != new.attributedAuthor || old.timeMarkerText != new.timeMarkerText ||
+                ChatMessageUpdatePolicy.shouldUpdateContent(old: old, new: new) {
+                changed.insert(index)
+            }
+        }
+        self.generation = generation
+        snapshot = next
+        let prepared = items.compactMap { layouts.layout(forPrimary: $0.primary)?.cellSize }
+        sizes = prepared.count == items.count ? prepared : nil
+        scrollMetadata = .prepare(items, generation: generation &+ 1, session: session,
+                                  voiceDescriptors: voiceDescriptors)
+        deletes = IndexSet(integersIn: 0..<oldStart).union(IndexSet(integersIn: (oldStart + length)..<previous.items.count))
+        inserts = IndexSet(integersIn: 0..<newStart).union(IndexSet(integersIn: (newStart + length)..<items.count))
+        reloads = changed
+    }
+}
+
 struct ChatDatasourceMappingResult {
+    var archiveUpdate: ChatArchivePageUpdate? = nil
     let datasource: [ChatViewController.Datasource]
     let editedMessagePrimariesNeedingLayoutInvalidation: [String]
     let layoutSnapshot: ChatMessageLayoutSnapshot
@@ -1713,7 +1785,7 @@ final class ChatCachedDisplayModel {
                 .initial(let text),
                 .date(let text),
                 .unread(let text):
-            return text.string
+            return ChatSpoilers.masked(text.string, ranges: ChatSpoilers.markedRanges(in: text))
         case .emoji(let text):
             return text
         case .sticker(let attachment):
@@ -2694,7 +2766,7 @@ enum ChatUnreadMentionBulkResolutionPolicy {
             let messagePrimary = request.messageId.flatMap {
                 primaryByMessageId[$0]
             }
-            if let primary = archivedPrimary ?? messagePrimary {
+            if let primary = (request.archivedId == nil ? messagePrimary : archivedPrimary) {
                 result[request.notificationPrimary] = primary
             }
         }
@@ -3525,11 +3597,13 @@ struct ChatUnreadMentionItem: Equatable {
 /// not affect the mention navigator, so their changes must not schedule
 /// redundant main-thread presentation work.
 struct ChatUnreadMentionPresentationMetadata: Equatable {
+    let totalUnreadMentionCount: Int
     let mentions: [ChatUnreadMentionItem]
     let latestUnreadMentionArchivedId: String?
 
     init(_ metadata: ChatTimelineUnreadMetadata) {
         self.mentions = metadata.mentions
+        self.totalUnreadMentionCount = metadata.totalUnreadMentionCount
         self.latestUnreadMentionArchivedId =
             metadata.latestUnreadMentionArchivedId
     }
@@ -3614,6 +3688,16 @@ struct ChatUnreadMentionsState: Equatable {
 }
 
 enum ChatUnreadMentionMatcher {
+    static func isEligible(
+        _ notification: NotificationStorageItem,
+        currentMemberId: String?,
+        groupchatJid: String
+    ) -> Bool {
+        MentionNotificationSync.unreadTarget(
+            notification, group: groupchatJid, currentMemberID: currentMemberId
+        ) != nil
+    }
+
     static func unreadMentionItem(
         from notification: NotificationStorageItem,
         resolveMessagePrimary: (NotificationStorageItem) -> String?,
@@ -3621,47 +3705,40 @@ enum ChatUnreadMentionMatcher {
         currentMemberId: String?,
         groupchatJid: String
     ) -> ChatUnreadMentionItem? {
-        guard notification.isMentionNotification,
-              !notification.isRead,
-              notification.sourceChatJid == groupchatJid,
-              notification.sourceConversationType == nil || notification.sourceConversationType == .group,
-              notification.mentionLinkStatus != .invalidated,
-              notification.mentionLinkStatus != .missing else {
-            return nil
-        }
-
-        let archivedId = notification.sourceArchivedId?.isNotEmpty == true ? notification.sourceArchivedId : nil
-        let messageId = notification.sourceMessageId?.isNotEmpty == true ? notification.sourceMessageId : nil
-
-        guard archivedId != nil || messageId != nil else {
-            return nil
-        }
-
-        let targetMemberId = notification.mentionTargetUserId ?? currentMemberId
-
-        if let authorId = notification.sourceSenderId,
-           authorId.isNotEmpty,
-           let targetMemberId,
-           targetMemberId.isNotEmpty,
-           authorId == targetMemberId {
+        guard isEligible(notification, currentMemberId: currentMemberId, groupchatJid: groupchatJid) else {
             return nil
         }
 
         return ChatUnreadMentionItem(
             notificationPrimary: notification.primary,
             messagePrimary: resolveMessagePrimary(notification),
-            archivedId: archivedId,
-            messageId: messageId,
+            archivedId: notification.sourceArchivedId.flatMap { $0.isEmpty ? nil : $0 },
+            messageId: notification.sourceMessageId.flatMap { $0.isEmpty ? nil : $0 },
             chatPrimary: chatPrimary,
             authorId: notification.sourceSenderId,
-            date: notification.sourceMessageDate ?? notification.date,
-            targetMemberId: targetMemberId,
+            date: notification.date,
+            targetMemberId: notification.mentionTargetUserId ?? currentMemberId,
             groupchatJid: groupchatJid
         )
     }
 }
 
 enum ChatUnreadMentionIndexPolicy {
+    // A group stanza ID and an origin ID are distinct namespaces, even when
+    // their textual values match.
+    enum Identity: Hashable {
+        case stanza(Data)
+        case origin(Data)
+
+        init(archivedID: String?, messageID: String?) {
+            if let archivedID, !archivedID.isEmpty {
+                self = .stanza(Data(archivedID.utf8))
+            } else {
+                self = .origin(Data((messageID ?? "").utf8))
+            }
+        }
+    }
+
     static func rebuild<Notifications: Sequence>(
         from notifications: Notifications,
         resolveMessagePrimary: (NotificationStorageItem) -> String?,
@@ -3669,7 +3746,7 @@ enum ChatUnreadMentionIndexPolicy {
         currentMemberId: String?,
         groupchatJid: String
     ) -> [ChatUnreadMentionItem] where Notifications.Element == NotificationStorageItem {
-        var seenKeys: Set<String> = []
+        var seenKeys: Set<Identity> = []
         return notifications.compactMap {
             ChatUnreadMentionMatcher.unreadMentionItem(
                 from: $0,
@@ -3679,7 +3756,7 @@ enum ChatUnreadMentionIndexPolicy {
                 groupchatJid: groupchatJid
             )
         }.filter {
-            let key = $0.archivedId ?? $0.messageId ?? $0.notificationPrimary ?? $0.chatPrimary
+            let key = Identity(archivedID: $0.archivedId, messageID: $0.messageId)
             return seenKeys.insert(key).inserted
         }
     }
@@ -3769,21 +3846,26 @@ enum ChatUnreadMentionBadgeClaimPolicy {
     }
 }
 
+/// XEN time orders notifications. A verified page resolves ties before the
+/// stable notification key, even when some targets are outside that page.
+struct MentionNavigationOrder: Comparable {
+    let date: Date
+    let pageIndex: Int?
+    let notificationPrimary: String
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.date, lhs.pageIndex ?? Int.max, lhs.notificationPrimary) <
+            (rhs.date, rhs.pageIndex ?? Int.max, rhs.notificationPrimary)
+    }
+}
+
 enum ChatUnreadMentionNavigationPolicy {
-    private static func order(_ lhs: ChatUnreadMentionNavigationTarget, _ rhs: ChatUnreadMentionNavigationTarget) -> Bool {
-        if let leftIndex = lhs.observerIndex,
-           let rightIndex = rhs.observerIndex,
-           leftIndex != rightIndex {
-            return leftIndex > rightIndex
-        }
-
-        if lhs.date != rhs.date {
-            return lhs.date > rhs.date
-        }
-
-        let leftKey = lhs.archivedId ?? lhs.messageId ?? lhs.notificationPrimary ?? ""
-        let rightKey = rhs.archivedId ?? rhs.messageId ?? rhs.notificationPrimary ?? ""
-        return leftKey < rightKey
+    private static func orderKey(_ target: ChatUnreadMentionNavigationTarget) -> MentionNavigationOrder {
+        MentionNavigationOrder(
+            date: target.date,
+            pageIndex: target.observerIndex,
+            notificationPrimary: target.notificationPrimary ?? ""
+        )
     }
 
     static func resolveState(
@@ -3791,7 +3873,8 @@ enum ChatUnreadMentionNavigationPolicy {
         residentPrimaryPositions: [String: Int],
         visiblePrimaries: Set<String>,
         preferredArchivedId: String? = nil,
-        selectedNotificationPrimary: String? = nil
+        selectedNotificationPrimary: String? = nil,
+        totalUnreadCount: Int? = nil
     ) -> ChatUnreadMentionsState {
         let targets = items
             .compactMap { item -> ChatUnreadMentionNavigationTarget? in
@@ -3805,7 +3888,7 @@ enum ChatUnreadMentionNavigationPolicy {
                     observerIndex: item.messagePrimary.flatMap { residentPrimaryPositions[$0] }
                 )
             }
-            .sorted(by: order)
+            .sorted { orderKey($0) < orderKey($1) }
 
         guard !targets.isEmpty else {
             return .empty
@@ -3819,10 +3902,6 @@ enum ChatUnreadMentionNavigationPolicy {
             return target.notificationPrimary
         })
 
-        let preferredHintTarget = preferredArchivedId.flatMap { archivedId in
-            targets.first(where: { $0.archivedId == archivedId })
-        }
-
         let selectedTarget = selectedNotificationPrimary.flatMap { notificationPrimary in
             targets.first(where: { $0.notificationPrimary == notificationPrimary })
         }
@@ -3834,22 +3913,18 @@ enum ChatUnreadMentionNavigationPolicy {
             return visiblePrimaries.contains(messagePrimary)
         })
 
-        let currentTarget = selectedTarget ?? visibleTarget ?? preferredHintTarget ?? targets.first
-        let jumpTarget: ChatUnreadMentionNavigationTarget?
-
-        if let visibleTarget,
-           let visibleIndex = targets.firstIndex(where: { $0.notificationPrimary == visibleTarget.notificationPrimary }),
-           (visibleIndex + 1) < targets.count {
-            jumpTarget = targets[visibleIndex + 1]
-        } else {
-            jumpTarget = currentTarget
-        }
+        // Selection is presentation state. Only a committed read removes an
+        // earlier target. The last-chat hint is provisional until XEN arrives.
+        let jumpTarget = targets.first { $0.notificationPrimary != nil }
+            ?? targets.first { $0.archivedId == preferredArchivedId }
+            ?? targets.first
+        let currentTarget = selectedTarget ?? visibleTarget ?? jumpTarget
 
         let mode: ChatUnreadMentionNavigatorMode = .indicator
 
         return ChatUnreadMentionsState(
             items: items,
-            unreadCount: targets.count,
+            unreadCount: max(targets.count, totalUnreadCount ?? 0),
             visibleUnreadNotificationPrimaries: visibleUnreadNotificationPrimaries,
             currentTarget: currentTarget,
             jumpTarget: jumpTarget,
@@ -4181,6 +4256,12 @@ enum ChatMessageUpdateClassification: Equatable {
 }
 
 struct ChatMessageLayoutSignature: Equatable {
+    struct Media: Equatable {
+        let primary: String
+        let size: CGSize
+        let index: Int
+    }
+
     enum CellKind: Equatable {
         case text
         case system
@@ -4208,13 +4289,14 @@ struct ChatMessageLayoutSignature: Equatable {
     let tailed: Bool
     let hasIndicator: Bool
     let messageWarningText: String?
-    let images: [String]
-    let videos: [String]
+    let images: [Media]
+    let videos: [Media]
     let locations: [String]
     let contacts: [String]
     let files: [String]
     let audios: [String]
     let forwards: [ForwardSignature]
+    let linkPreviews: [ChatLinkPreview]
     let botKeyboards: [BotKeyboard]
     let botKeyboardReferencePrimaries: [String]
     let botKeyboardPreviewEnabled: Bool
@@ -4224,8 +4306,8 @@ struct ChatMessageLayoutSignature: Equatable {
     struct ForwardSignature: Equatable {
         let primary: String
         let isOutgoing: Bool
-        let images: [String]
-        let videos: [String]
+        let images: [Media]
+        let videos: [Media]
         let locations: [String]
         let contacts: [String]
         let files: [String]
@@ -4235,8 +4317,8 @@ struct ChatMessageLayoutSignature: Equatable {
         init(_ attachment: MessageAttachment) {
             self.primary = attachment.primary
             self.isOutgoing = attachment.outgoing
-            self.images = attachment.images.map(\.primary)
-            self.videos = attachment.videos.map(\.primary)
+            self.images = attachment.images.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
+            self.videos = attachment.videos.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
             self.locations = attachment.locations.map(\.primary)
             self.contacts = attachment.contacts.map(\.primary)
             self.files = attachment.files.map(\.primary)
@@ -4255,13 +4337,14 @@ struct ChatMessageLayoutSignature: Equatable {
         self.tailed = message.tailed
         self.hasIndicator = message.indicator != .none
         self.messageWarningText = message.messageWarningText
-        self.images = message.images.map(\.primary)
-        self.videos = message.videos.map(\.primary)
+        self.images = message.images.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
+        self.videos = message.videos.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
         self.locations = message.locations.map(\.primary)
         self.contacts = message.contacts.map(\.primary)
         self.files = message.files.map(\.primary)
         self.audios = message.audios.map(\.primary)
         self.forwards = message.forwards.map(ForwardSignature.init)
+        self.linkPreviews = message.linkPreviews
         self.botKeyboards = message.botKeyboards
         self.botKeyboardReferencePrimaries = message.botKeyboardReferencePrimaries
         self.botKeyboardPreviewEnabled = message.botKeyboardPreviewEnabled
@@ -4321,6 +4404,8 @@ struct ChatAttributedTextContentSignature: Equatable, CustomStringConvertible {
         let fontName: String?
         let fontPointSize: CGFloat?
         let fontTraitsRawValue: UInt32?
+        let paragraph: NSParagraphStyle?
+        let spoiler: NSRange?
         let linkDestination: String?
     }
 
@@ -4340,6 +4425,8 @@ struct ChatAttributedTextContentSignature: Equatable, CustomStringConvertible {
                     fontName: font?.fontName,
                     fontPointSize: font?.pointSize,
                     fontTraitsRawValue: font?.fontDescriptor.symbolicTraits.rawValue,
+                    paragraph: attributes[.paragraphStyle] as? NSParagraphStyle,
+                    spoiler: (attributes[ChatSpoilers.key] as? NSValue)?.rangeValue,
                     linkDestination: Self.linkDestination(from: attributes[.link])
                 ))
             }
@@ -4420,6 +4507,7 @@ struct ChatAttachmentContentSignature: Equatable, CustomStringConvertible {
 }
 
 struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
+    let mediaIndex: Int
     let primary: String
     let url: URL?
     let previewUrl: URL?
@@ -4431,6 +4519,7 @@ struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
 
     init(_ attachment: ImageAttachment) {
         self.primary = attachment.primary
+        self.mediaIndex = attachment.mediaIndex
         self.url = attachment.url
         self.previewUrl = attachment.previewUrl
         self.size = attachment.size
@@ -4446,6 +4535,7 @@ struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
 }
 
 struct ChatVideoAttachmentSignature: Equatable, CustomStringConvertible {
+    let mediaIndex: Int
     let primary: String
     let url: URL?
     let size: CGSize
@@ -4458,6 +4548,7 @@ struct ChatVideoAttachmentSignature: Equatable, CustomStringConvertible {
 
     init(_ attachment: VideoAttachment) {
         self.primary = attachment.primary
+        self.mediaIndex = attachment.mediaIndex
         self.url = attachment.url
         self.size = attachment.size
         self.previewUrl = attachment.previewUrl
@@ -6448,23 +6539,25 @@ extension ChatViewController {
                     primary: item.primary,
                     url: Self.imageSourceURL(for: item),
                     previewUrl: Self.localImagePreviewURL(for: item) ?? item.wireThumbnailUrl,
-                    size: item.sizeInPx ?? CGSize(square: 128),
+                    size: item.sizeInPx ?? .zero,
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
-                    encryptedAttachment: item.encryptedAttachment
+                    encryptedAttachment: item.encryptedAttachment,
+                    mediaIndex: images.count + videos.count
                 ))
             case .video:
                 videos.append(VideoAttachment(
                     primary: item.primary,
                     url: item.downloadUrl,
-                    size: item.sizeInPx ?? CGSize(square: 128),
+                    size: item.sizeInPx ?? .zero,
                     previewUrl: item.wireThumbnailUrl ?? item.videoPreviewUrl,
                     duration: 0,
                     downloaded: item.isDownloaded,
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
                     encryptedAttachment: item.encryptedAttachment,
-                    downloadDescriptor: item.downloadDescriptor
+                    downloadDescriptor: item.downloadDescriptor,
+                    mediaIndex: images.count + videos.count
                 ))
             case .unsupported:
                 if item.kindRaw == "voice" {
@@ -6868,6 +6961,7 @@ extension ChatViewController {
         restoreAnchor: ChatHistoryPageAnchor? = nil,
         presentationOwner: ChatDatasourcePresentationOwner,
         presentationCommitMode: ChatDatasourcePresentationCommitMode = .standard,
+        archiveUpdate: ChatArchivePageUpdate? = nil,
         transactionCommitAuthorization: (() -> Bool)? = nil,
         transactionCompletion: ((ChatViewportTransactionResult) -> Void)? = nil,
         completion: (() -> Void)? = nil
@@ -6911,14 +7005,28 @@ extension ChatViewController {
         )
         let oldFirstArchivedId = self.datasource.first?.archivedId
         let oldLastArchivedId = self.datasource.last?.archivedId
-        let newSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: items)
+        let pageUpdate = archiveUpdate.flatMap { update -> ChatArchivePageUpdate? in
+            guard presentationCommitMode == .atomicInitialFrame, !invalidateLayout,
+                  !self.isChatDatasourceStructuralTransactionActive,
+                  self.activeWidthTransitionLayoutTargetSize == nil,
+                  self.scrollResidentMetadataGeneration == update.generation,
+                  self.messagesCollectionView.numberOfSections == self.datasource.count,
+                  items.count == update.snapshot.items.count else { return nil }
+            if update.inserts.isEmpty && update.deletes.isEmpty {
+                guard case .targetedDiff = mode else { return nil }
+            } else if applyCategory != .olderAnchorReload || restoreAnchor == nil {
+                return nil
+            }
+            return update
+        }
+        let newSnapshot = pageUpdate?.snapshot ?? ChatDatasourceCoordinator.makeSnapshot(items: items)
         let previousDatasource = self.datasource
         let previousSnapshot = datasourceSnapshot
         let flowLayout = self.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout
         let previousLayoutSnapshot = flowLayout?.cache.reuseSnapshot() ?? .empty
         let nextLayoutSnapshot = preparedLayouts ?? previousLayoutSnapshot
         let targetedDiff: ChatDatasourceCoordinator.DiffResult?
-        if case .targetedDiff = mode,
+        if pageUpdate == nil, case .targetedDiff = mode,
            !previousSnapshot.items.isEmpty,
            ChatDatasourceCoordinator.supportsTargetedApply(old: previousSnapshot, new: newSnapshot) {
             targetedDiff = ChatPerformanceSignposts.measure(.datasourceDiff) {
@@ -7110,36 +7218,42 @@ extension ChatViewController {
             atomicTailAppendTarget = nil
         }
         var contentChanges: ChatViewportContentChanges = []
-        switch mode {
-        case .fullReload, .windowReload:
-            contentChanges.insert(.reload)
-        case .targetedDiff:
-            if targetedDiff == nil {
-                contentChanges.insert(.reload)
-            }
-            if targetedDiff?.hasCollectionUpdates == true {
+        if let pageUpdate {
+            if !pageUpdate.inserts.isEmpty || !pageUpdate.deletes.isEmpty || !pageUpdate.reloads.isEmpty {
                 contentChanges.insert(.structural)
             }
-            if targetedDiff?.contentOnlyUpdates.isEmpty == false {
-                contentChanges.insert(.contentOnly)
+        } else {
+            switch mode {
+            case .fullReload, .windowReload:
+                contentChanges.insert(.reload)
+            case .targetedDiff:
+                if targetedDiff == nil {
+                    contentChanges.insert(.reload)
+                }
+                if targetedDiff?.hasCollectionUpdates == true {
+                    contentChanges.insert(.structural)
+                }
+                if targetedDiff?.contentOnlyUpdates.isEmpty == false {
+                    contentChanges.insert(.contentOnly)
+                }
             }
         }
         var layoutChanges: ChatViewportLayoutChanges = []
         if invalidateLayout {
             layoutChanges.insert(.invalidateLayout)
         }
-        if targetedDiff?.reloads.isEmpty == false {
+        if pageUpdate?.reloads.isEmpty == false || targetedDiff?.reloads.isEmpty == false {
             layoutChanges.insert(.reconfigureItems)
         }
         let viewportSnapshotDiff = ChatViewportSnapshotDiff(
             oldItemCount: previousSnapshot.items.count,
             newItemCount: newSnapshot.items.count,
-            insertedItemCount: targetedDiff?.inserts.count
+            insertedItemCount: pageUpdate?.inserts.count ?? targetedDiff?.inserts.count
                 ?? max(0, newSnapshot.items.count - previousSnapshot.items.count),
-            deletedItemCount: targetedDiff?.deletes.count
+            deletedItemCount: pageUpdate?.deletes.count ?? targetedDiff?.deletes.count
                 ?? max(0, previousSnapshot.items.count - newSnapshot.items.count),
             movedItemCount: targetedDiff?.moves.count ?? 0,
-            reloadedItemCount: targetedDiff?.reloads.count ?? 0,
+            reloadedItemCount: pageUpdate?.reloads.count ?? targetedDiff?.reloads.count ?? 0,
             contentOnlyItemCount: targetedDiff?.contentOnlyUpdates.count ?? 0
         )
         var completedViewportTransactionResult: ChatViewportTransactionResult?
@@ -7602,7 +7716,7 @@ extension ChatViewController {
             let didCommitCurrentConversationContent = transactionCommitted &&
                 containsRealMessages &&
                 applyConversationKey == self.chatTimelineConversationKey &&
-                self.datasourceSnapshot.items.map(\.primary) == newSnapshot.items.map(\.primary)
+                self.datasourceSnapshot.hasSamePrimaryOrder(as: newSnapshot)
             if didCommitCurrentConversationContent {
                 self.archiveOpeningSkeletonSuppressedForConversation = applyConversationKey
                 self.setShouldShowInitialMessage(false)
@@ -7793,12 +7907,52 @@ extension ChatViewController {
         }
 
         if presentationCommitMode == .atomicInitialFrame {
+            // Keep the old frame until the winning completion can attach its
+            // transition. The inner transaction disables implicit layout actions.
+            let holdsScrollFrame = hasPendingScrollDownTransition
+            if holdsScrollFrame { CATransaction.begin() }
+            defer { if holdsScrollFrame { CATransaction.commit() } }
             runAtomicInitialFrameVisualCommit {
-                if let preparedLayouts {
-                    flowLayout?.cache.install(preparedLayouts)
+                let install = {
+                    if let preparedLayouts { flowLayout?.cache.install(preparedLayouts) }
+                    self.pendingScrollMetadata = pageUpdate?.scrollMetadata
+                    self.datasource = items
+                    self.datasourceSnapshot = newSnapshot
                 }
-                self.datasource = items
-                self.datasourceSnapshot = newSnapshot
+                if let pageUpdate, let flowLayout {
+                    let collection = self.messagesCollectionView
+                    if pageUpdate.inserts.isEmpty && pageUpdate.deletes.isEmpty {
+                        install()
+                        if !pageUpdate.reloads.isEmpty {
+                            collection.reloadSections(pageUpdate.reloads)
+                        }
+                        finish()
+                        return
+                    }
+                    if case .message(let anchor) = anchorStrategy,
+                       let section = newSnapshot.primaryIndex[anchor.primary],
+                       flowLayout.stageCollectionUpdateTargetContentOffset(
+                           .archiveAnchor(IndexPath(item: 0, section: section), anchor.viewportRelativeMinY)
+                       ) {
+                        self.scrollFrameOperationCounter.record(.structuralInserts, by: pageUpdate.inserts.count)
+                        self.scrollFrameOperationCounter.record(.structuralDeletes, by: pageUpdate.deletes.count)
+                        // UIKit may query the old sections before entering the
+                        // batch. Use the staged sizes only after switching rows.
+                        flowLayout.withArchiveBatchSizes(preparedLayouts == nil ? nil : pageUpdate.sizes) { activate in
+                            collection.performBatchUpdates {
+                                install()
+                                activate()
+                                collection.deleteSections(pageUpdate.deletes)
+                                collection.insertSections(pageUpdate.inserts)
+                                collection.reloadSections(pageUpdate.reloads)
+                            }
+                        }
+                        flowLayout.discardStagedCollectionUpdateTargetContentOffset()
+                        finish()
+                        return
+                    }
+                }
+                install()
                 let reloadStartedAt = Date()
                 self.scrollFrameOperationCounter.record(.reloads)
                 self.messagesCollectionView.reloadData()
@@ -8132,7 +8286,7 @@ extension ChatViewController {
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionRebuildObserverForTests?()
 #endif
-        guard self.conversationType == .group,
+        guard self.canReadGroupMentions,
               let timelineSession = self.timelineSession else {
             self.unreadMentionItems = []
             self.lastAppliedUnreadMentionPresentationMetadata = nil
@@ -8182,7 +8336,7 @@ extension ChatViewController {
     internal func installUnreadMentionPresentationMetadataIfNeeded(
         _ metadata: ChatTimelineUnreadMetadata
     ) -> ChatUnreadMentionPresentationMetadata? {
-        guard self.conversationType == .group else { return nil }
+        guard self.canReadGroupMentions else { return nil }
         let decision =
             ChatUnreadMentionPresentationReconciliationPolicy.decision(
                 lastApplied:
@@ -8214,7 +8368,8 @@ extension ChatViewController {
         }
         self.applyUnreadMentionsNavigatorState(
             animated: animated,
-            preferredArchivedId: next.latestUnreadMentionArchivedId
+            preferredArchivedId: next.latestUnreadMentionArchivedId,
+            totalUnreadCount: next.totalUnreadMentionCount
         )
         self.commitUnreadMentionPresentationMetadata(
             authoritative: metadata
@@ -8225,7 +8380,8 @@ extension ChatViewController {
     internal func refreshUnreadMentionsNavigatorState(animated: Bool = false) {
         self.applyUnreadMentionsNavigatorState(
             animated: animated,
-            preferredArchivedId: self.unreadMentionHintArchivedId()
+            preferredArchivedId: self.unreadMentionHintArchivedId(),
+            totalUnreadCount: self.timelineSession?.snapshot.unreadMetadata.totalUnreadMentionCount
         )
         guard self.conversationType == .group,
               let metadata = self.timelineSession?.snapshot.unreadMetadata else {
@@ -8252,12 +8408,13 @@ extension ChatViewController {
 
     private func applyUnreadMentionsNavigatorState(
         animated: Bool,
-        preferredArchivedId: String?
+        preferredArchivedId: String?,
+        totalUnreadCount: Int?
     ) {
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionNavigatorRefreshObserverForTests?()
 #endif
-        guard !self.showSkeletonObserver.value else {
+        guard self.canReadGroupMentions, !self.showSkeletonObserver.value else {
             self.unreadMentionsState = .empty
             self.currentUnreadMentionNotificationPrimary = nil
             self.scheduleVisibleUnreadMentionReconciliation(notificationPrimaries: [])
@@ -8270,12 +8427,16 @@ extension ChatViewController {
             return
         }
 
+        let verifiedPositions = self.timelineSession.flatMap { session in
+            session.verifiedScope == nil ? nil : session.snapshot.residentIndex.primaryIndexByID
+        }
         let state = ChatUnreadMentionNavigationPolicy.resolveState(
             items: self.unreadMentionItems,
-            residentPrimaryPositions: self.timelineSession?.snapshot.residentIndex.primaryIndexByID ?? [:],
+            residentPrimaryPositions: verifiedPositions ?? [:],
             visiblePrimaries: self.visibleRealMessagePrimaries(),
             preferredArchivedId: preferredArchivedId,
-            selectedNotificationPrimary: self.currentUnreadMentionNotificationPrimary
+            selectedNotificationPrimary: self.currentUnreadMentionNotificationPrimary,
+            totalUnreadCount: totalUnreadCount
         )
         if ChatUnreadMentionBadgeClaimPolicy.shouldClearClaim(
             claimedNotificationPrimary:
@@ -8496,7 +8657,7 @@ extension ChatViewController {
                         guard self.readVisiblePresentationCoordinator
                             .performFirstPersistentMutationIfPermitted(
                                 for: flush,
-                                { firstNotification.isRead = true }
+                                { firstNotification.markExplicitlyRead() }
                             ) else {
                             throw ChatVisibleMentionReadMutationError
                                 .permitRevokedBeforeFirstPersistentMutation
@@ -8517,7 +8678,7 @@ extension ChatViewController {
                         }
 
                         currentNotificationsToMarkRead.dropFirst().forEach { notification in
-                            notification.isRead = true
+                            notification.markExplicitlyRead()
                             let result = MentionNotificationSync.reconcile(
                                 notification: notification,
                                 in: realm
@@ -9116,6 +9277,13 @@ extension ChatViewController {
                 indicator: indicator,
                 avatarUrl: withAvatar ? presentation.displayAvatarSource : nil,
                 attributedAuthor: attributedAuthor,
+                linkPreviews: ChatLinkPreview.cards(
+                    in: kind, references: presentation.visibleReferences,
+                    allowImages: PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: context.owner)
+                        && DataStorageMediaPolicy.automaticallyLoadPhotos(
+                            enabled: DataStoragePreferences.shared.photos(DataStorageChatKind(conversationType: context.conversationType)),
+                            outgoing: presentation.displayOutgoing, local: false)
+                ),
                 botKeyboards: botReferences.compactMap(\.botKeyboard),
                 botKeyboardReferencePrimaries: botReferences.map(\.primary),
                 botKeyboardPreviewEnabled: context.botInlineAllowed,
@@ -9147,7 +9315,16 @@ extension ChatViewController {
                 wasCancelled: true
             )
         }
+        let update = context.archiveBase.flatMap {
+            let lookup = ChatVoiceDescriptorLookup(owner: context.owner, jid: context.jid,
+                                                   conversationType: context.conversationType)
+            return ChatArchivePageUpdate(previous: $0.snapshot, generation: $0.generation, items: out,
+                                         layouts: layoutSnapshot, session: $0.session) { row in
+                lookup.descriptors(in: row)
+            }
+        }
         return ChatDatasourceMappingResult(
+            archiveUpdate: update,
             datasource: out,
             editedMessagePrimariesNeedingLayoutInvalidation: editedMessagePrimariesNeedingLayoutInvalidation,
             layoutSnapshot: layoutSnapshot

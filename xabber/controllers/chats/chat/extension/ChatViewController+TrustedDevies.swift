@@ -119,13 +119,15 @@ extension ChatViewController {
     }
 
     internal func currentOmemoSendAvailability() -> OmemoSendAvailabilityPolicy.Availability {
+        guard conversationType != .regular else { return .canSend }
         do {
             let realm = try WRealm.safe()
             return OmemoSendAvailabilityPolicy.evaluate(
                 owner: self.owner,
                 jid: self.jid,
                 conversationType: self.conversationType,
-                realm: realm
+                realm: realm,
+                localProfileUnavailable: self.unavailableOMEMO2ProfileOwner == self.owner
             )
         } catch {
             DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
@@ -137,13 +139,15 @@ extension ChatViewController {
         onUpdateOmemoSendAvailability(currentOmemoSendAvailability())
     }
 
-    internal func onUpdateOmemoSendAvailability(_ availability: OmemoSendAvailabilityPolicy.Availability) {
+    internal func onUpdateOmemoSendAvailability(_ reportedAvailability: OmemoSendAvailabilityPolicy.Availability) {
+        let availability: OmemoSendAvailabilityPolicy.Availability = conversationType == .regular ? .canSend : reportedAvailability
         switch availability {
-        case .blockedByPendingOptOut:
+        case .blockedByPendingOptOut, .blockedByLocalProfileUnavailable:
             if !self.isTimeSignatureBlockingPanelopen {
                 self.cancelActiveAudioRecordingForLifecycle()
-                self.xabberInputView.changeState(to: .pendingOptOut)
-                self.xabberInputView.stateButton.isEnabled = !self.isOMEMO2OptOutDecisionInFlight
+                let review = availability == .blockedByPendingOptOut
+                self.xabberInputView.changeState(to: review ? .pendingOptOut : .localProfileUnavailable)
+                self.xabberInputView.stateButton.isEnabled = review && !self.isOMEMO2OptOutDecisionInFlight
                 self.isTrustedDevicesBlockingPanelopen = true
             }
         case .blockedByOwnUntrustedDevices:
@@ -172,7 +176,7 @@ extension ChatViewController {
     }
 
     internal func presentOMEMO2OptOutDecisionPrompt() {
-        guard !isOMEMO2OptOutDecisionInFlight, presentedViewController == nil else { return }
+        guard conversationType != .regular, !isOMEMO2OptOutDecisionInFlight, presentedViewController == nil else { return }
         do {
             let realm = try WRealm.safe()
             guard OMEMO2OptOutPolicy.projectedDecision(owner: owner, jid: jid, realm: realm) == .pending else { return }
@@ -202,7 +206,8 @@ extension ChatViewController {
     }
 
     internal func performOMEMO2OptOutDecision(_ decision: OMEMO2OptOutPolicy.Decision) {
-        guard decision == .plaintext || decision == .omemo, !isOMEMO2OptOutDecisionInFlight else { return }
+        guard conversationType != .regular, decision == .plaintext || decision == .omemo,
+              !isOMEMO2OptOutDecisionInFlight else { return }
         do {
             guard OMEMO2OptOutPolicy.projectedDecision(owner: owner, jid: jid, realm: try WRealm.safe()) == .pending else { return }
         } catch {
@@ -211,13 +216,14 @@ extension ChatViewController {
         }
         let capturedOwner = owner
         let capturedPeer = jid
+        let capturedType = conversationType
         isOMEMO2OptOutDecisionInFlight = true
         xabberInputView.stateButton.isEnabled = false
         let completion: (Result<Void, Error>) -> Void = { [weak self] result in
             let apply = { [weak self] in
                 guard let self else { return }
                 self.isOMEMO2OptOutDecisionInFlight = false
-                guard self.owner == capturedOwner, self.jid == capturedPeer else { return }
+                guard self.owner == capturedOwner, self.jid == capturedPeer, self.conversationType == capturedType else { return }
                 self.xabberInputView.stateButton.isEnabled = true
                 self.refreshOmemoSendAvailability()
                 switch result {
@@ -290,6 +296,7 @@ extension ChatViewController {
                 self.xabberInputView.state == .checkOwnDevices ||
                 self.xabberInputView.state == .checkContactDevices ||
                 self.xabberInputView.state == .pendingOptOut ||
+                self.xabberInputView.state == .localProfileUnavailable ||
                 self.xabberInputView.state == .identityVerification {
                 self.xabberInputView.changeState(to: .normal)
             }

@@ -360,16 +360,22 @@ class XabberAccountManager: NSObject {
     }
 
     func unlink(for account: String) {
-        authorizationRecovery.cancel(for: account) {
+        cancelAuthorizationForLogout(for: account) {
             credentialsLock.lock()
             CredentialsManager.shared.setXabberAccountLinked(for: account, linked: false)
             removeStoredToken(for: account)
             credentialsLock.unlock()
         }
+        NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
+    }
+
+    // Logout cancels in-flight renewal without modifying credentials before
+    // Realm commits. Standalone unlink still invalidates just this product.
+    func cancelAuthorizationForLogout(for account: String, invalidating: () -> Void = {}) {
+        authorizationRecovery.cancel(for: account, invalidating: invalidating)
         DispatchQueue.main.async { [weak self] in
             self?.expiryRenewals.removeValue(forKey: account.lowercased())?.cancel()
         }
-        NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
     }
 
     func clearToken(for account: String) {

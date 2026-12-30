@@ -112,6 +112,7 @@ extension MessageManager {
         let outcome: ArchivePersistenceOutcome
         var scheduledDeliveryID: String? = nil
         var logicalDuplicateProof: ArchiveLogicalDuplicateProof? = nil
+        var isSentCarbon = false
         var isLiveIncomingForTimeline = false
         var liveIncomingConnectionGeneration: UInt64?
         var resolvedPendingLocalDeletion = false
@@ -225,6 +226,11 @@ extension MessageManager {
                 localOutgoingAdmissionPublisher(.init(
                     conversation: conversation, primaryID: row.primaryID,
                     source: .scheduledDelivery(id: id)
+                ))
+            } else if row.isSentCarbon, let generation = row.liveIncomingConnectionGeneration {
+                localOutgoingAdmissionPublisher(.init(
+                    conversation: conversation, primaryID: row.primaryID,
+                    source: .sentCarbon(generation: generation)
                 ))
             }
             guard ArchiveCursor(rawValue: row.archiveCursorID) != nil, let account else { return }
@@ -1713,7 +1719,8 @@ extension MessageManager {
         _ message: XMPPMessage,
         encryption: MessageEncryptionProvenance = .plaintext,
         authenticatedSender: OMEMOAuthenticatedSender? = nil,
-        authenticatedScheduleDelivery: Bool = false
+        authenticatedScheduleDelivery: Bool = false,
+        liveIncomingConnectionGeneration: UInt64? = nil
     ) {
         guard !MUCMessagePolicy.shouldIgnore(message) else { return }
         if let messageBare = getCarbonCopyMessageContainer(message) {
@@ -1735,6 +1742,8 @@ extension MessageManager {
                                      date: receivedDate,
                                      state: .sended,
                                      queryId: getMAMQueryId(message),
+                                     liveIncomingConnectionGeneration: liveIncomingConnectionGeneration,
+                                     liveIncomingIngressKind: "sentCarbon",
                                      encryption: encryption,
                                      authenticatedSender: authenticatedSender,
                                      scheduledDeliveryID: scheduledDeliveryID))
@@ -2859,14 +2868,17 @@ extension MessageManager {
            message.verifiedRewriteArchive == archive,
            existing.owner == message.owner, existing.opponent == message.opponent,
            existing.conversationType == message.conversationType, existing.outgoing == message.outgoing,
-           existing.mamArchiveId.isEmpty || ArchiveCursor(rawValue: existing.mamArchiveId) == ArchiveCursor(rawValue: expectedMAMArchiveID),
-           let source = message.originalStanza, let stamp = RewriteV3.replacementStamp(in: source),
-           existing.editDate.map({ stamp > $0 }) ?? true,
-           let original = MessageDeleteManager.originalForRewrite(existing, in: realm),
-           RewriteV3.hasSameArchiveTarget(original, source, archive: archive) {
-            _ = MessageDeleteManager.applyReplacement(source, to: existing, source: archive,
-                encryption: message.incomingEncryption, authenticatedSender: message.incomingAuthenticatedSender,
-                in: realm, replayFingerprint: message.incomingReplayFingerprint)
+           existing.mamArchiveId.isEmpty || ArchiveCursor(rawValue: existing.mamArchiveId) == ArchiveCursor(rawValue: expectedMAMArchiveID) {
+            MessageDeleteManager.restoreOutgoingTarget(for: existing, from: message, archive: archive,
+                                                       cursor: expectedMAMArchiveID, in: realm)
+            if let source = message.originalStanza, let stamp = RewriteV3.replacementStamp(in: source),
+               existing.editDate.map({ stamp > $0 }) ?? true,
+               let original = MessageDeleteManager.originalForRewrite(existing, in: realm),
+               RewriteV3.hasSameArchiveTarget(original, source, archive: archive) {
+                _ = MessageDeleteManager.applyReplacement(source, to: existing, source: archive,
+                    encryption: message.incomingEncryption, authenticatedSender: message.incomingAuthenticatedSender,
+                    in: realm, replayFingerprint: message.incomingReplayFingerprint)
+            }
         }
 
         let sideEffects = message.applyMessagePersistence(in: realm, silentNotifications: silentNotifications,
@@ -2927,6 +2939,7 @@ extension MessageManager {
                     isDeleted: durable.isDeleted,
                     outcome: outcome,
                     scheduledDeliveryID: scheduledDeliveryID,
+                    isSentCarbon: durable.outgoing && message.liveIncomingIngressKind == "sentCarbon",
                     isLiveIncomingForTimeline: message.isLiveIncomingForTimeline && !durable.outgoing,
                     liveIncomingConnectionGeneration: message.liveIncomingConnectionGeneration
                 ),
