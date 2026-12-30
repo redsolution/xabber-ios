@@ -15,6 +15,16 @@ final class HostedCredentialIsolationTests: XCTestCase {
             XCTAssertEqual(bundle.object(forInfoDictionaryKey: CredentialsManager.keychainAccessGroupInfoKey) as? String, group)
             XCTAssertEqual(bundle.object(forInfoDictionaryKey: "XabberApplicationGroup") as? String, "group." + host)
         }
+        if case .testHost = StorageIdentity.current {
+            let appGroup = CredentialsManager.uniqueAccessGroup()
+            XCTAssertEqual(appGroup, "group." + host)
+            XCTAssertNotNil(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup))
+            let extensionIdentity = try XCTUnwrap(StorageIdentity(bundleIdentifier: push.bundleIdentifier, isExtension: true))
+            let extensionStore = CredentialsManager.resolvedCredentialsStore(
+                base: bundledStore, identity: extensionIdentity, environment: [:], arguments: []
+            )
+            XCTAssertEqual(extensionStore.uniqueAccessGroup, appGroup)
+        }
     }
 
     func testDedicatedHostColdLaunchNeverSelectsApplicationCredentials() throws {

@@ -164,9 +164,16 @@ class CredentialsManager: NSObject {
             return base
         }
 
+        // A dedicated host and its extension share only their own signed container.
+        // Flags inside the primary app must still select private test preferences.
+        let preferences: String
+        switch identity {
+        case .testHost(let host): preferences = "group." + host
+        case .application: preferences = "xabber.test.preferences" + identity.testServiceSuffix
+        }
         return CredentialsStore(
             uniqueServiceName: base.uniqueServiceName + identity.testServiceSuffix,
-            uniqueAccessGroup: "xabber.test.preferences" + identity.testServiceSuffix
+            uniqueAccessGroup: preferences
         )
     }
 
