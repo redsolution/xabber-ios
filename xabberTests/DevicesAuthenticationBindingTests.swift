@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import RealmSwift
 import XMPPFramework
@@ -506,11 +507,34 @@ final class DevicesAuthenticationBindingTests: XCTestCase {
 }
 
 #if targetEnvironment(simulator)
-/// Opt-in only. Run seed and verify as separate app processes on a new disposable simulator.
+/// Opt-in only. Run seed, verify, detach, restore and verify in separate processes on a new disposable simulator.
 /// A disabled fixture account keeps the real transport offline across ordinary cold launches.
 final class DisposableSessionRecoveryTests: XCTestCase {
     private let owner = "isolated-cold-start@example.invalid"
     private let node = "isolated-session-qa"
+    private let omemoDeviceID = 47
+    // The test runner can terminate the app before defaults have flushed. Keep
+    // only checksums of the synthetic fixture and a counter across launches.
+    private struct Checkpoint: Codable {
+        let identity: Data
+        let credentials: Data
+        var counter: Int
+    }
+
+    private var checkpointURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("isolated-session-qa.json")
+    }
+
+    private func checkpoint() throws -> Checkpoint {
+        try JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointURL))
+    }
+
+    private func save(_ value: Checkpoint) throws {
+        try FileManager.default.createDirectory(at: checkpointURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try JSONEncoder().encode(value).write(to: checkpointURL, options: .atomic)
+    }
 
     override func setUpWithError() throws {
         let env = ProcessInfo.processInfo.environment
@@ -527,17 +551,17 @@ final class DisposableSessionRecoveryTests: XCTestCase {
     func testSeedEmptyPrimaryApp() throws {
         let realm = try WRealm.safe()
         let credentials = CredentialsManager.shared
+        let omemo = try XabberOMEMO2Storage(owner: owner)
         guard realm.objects(AccountStorageItem.self).isEmpty,
               realm.objects(MessageStorageItem.self).isEmpty,
+              realm.objects(SignalIdentityStorageItem.self).isEmpty,
+              !FileManager.default.fileExists(atPath: checkpointURL.path),
+              try omemo.registrationSnapshot() == nil,
               try PasscodeCredentialStore.shared.enrollmentState() == .notEnrolled,
               credentials.getItem(for: owner).getSecret() == nil else {
             return XCTFail("Disposable simulator must be empty")
         }
-        let account = AccountStorageItem()
-        account.jid = owner
-        account.username = "isolated-cold-start"
-        account.enabled = false
-        account.deviceUuid = "fixture-device"
+        let account = makeDisabledAccount()
         let message = MessageStorageItem()
         message.primary = node
         message.owner = owner
@@ -548,12 +572,19 @@ final class DisposableSessionRecoveryTests: XCTestCase {
             realm.add(account)
             realm.add(message)
         }
-        credentials.setItem(for: owner, validationKey: UUID().uuidString, secret: UUID().uuidString)
+        let secret = UUID().uuidString
+        let validationKey = UUID().uuidString
+        let pushSecret = UUID().uuidString
+        let pushJWT = UUID().uuidString
+        credentials.setItem(for: owner, validationKey: validationKey, secret: secret)
         credentials.getItem(for: owner).incrementCounter()
-        UserDefaults.standard.set(2, forKey: node)
         credentials.setXabberDeviceId(for: owner, deviceId: account.deviceUuid)
+        let bundle = try omemo.prepare(deviceID: omemoDeviceID, preKeyCount: 2)
+        OmemoManager(withOwner: owner).reconcileLocalOMEMO2Metadata()
         try credentials.storePushCredentials(node: node, jid: owner, host: "example.invalid",
-                                             secret: UUID().uuidString, service: "qa", jwt: UUID().uuidString)
+                                             secret: pushSecret, service: "qa", jwt: pushJWT)
+        let expected = try credentialsDigest(secret: secret, validationKey: validationKey, pushSecret: pushSecret, jwt: pushJWT)
+        try save(Checkpoint(identity: Data(SHA256.hash(data: bundle.identityKey)), credentials: expected, counter: 2))
         try PasscodeCredentialStore.shared.enroll("682593", attempts: 5)
         try verifyStorage(realm)
     }
@@ -573,23 +604,86 @@ final class DisposableSessionRecoveryTests: XCTestCase {
         XCTAssertEqual(wire.passwordCalls, 0)
         XCTAssertEqual(tracker.pendingDevicesDeviceID, "fixture-device")
         tracker.authenticationDidSucceed(using: storage)
-        XCTAssertEqual(Int(storage.currentCounter()), UserDefaults.standard.integer(forKey: node) + 1)
-        UserDefaults.standard.set(Int(storage.currentCounter()), forKey: node)
+        var expected = try checkpoint()
+        expected.counter += 1
+        XCTAssertEqual(Int(storage.currentCounter()), expected.counter)
+        try save(expected)
         XCTAssertEqual(CredentialsManager.Storage(jid: owner).currentCounter(), storage.currentCounter())
     }
 
+    func testDetachAccountForEmptyLaunch() throws {
+        let realm = try WRealm.safe()
+        guard realm.objects(AccountStorageItem.self).count == 1,
+              let account = realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner),
+              !account.enabled, account.deviceUuid == "fixture-device",
+              try checkpoint().counter >= 3 else {
+            return XCTFail("Expected the verified, disabled disposable account")
+        }
+        try verifyStorage(realm)
+        // Simulate a missing account row, without asking the app to sign out or erase any data.
+        try realm.write { realm.delete(account) }
+        XCTAssertTrue(realm.objects(AccountStorageItem.self).isEmpty)
+    }
+
+    func testVerifyEmptyLaunchAndRestoreAccount() throws {
+        let realm = try WRealm.safe()
+        let manager = AccountManager.shared
+        guard realm.objects(AccountStorageItem.self).isEmpty,
+              manager.users.isEmpty, manager.activeUsers.value.isEmpty,
+              manager.connectingUsers.value.isEmpty, manager.authenticatedUsers.value.isEmpty,
+              try checkpoint().counter >= 3 else {
+            return XCTFail("Expected an empty launch without loaded accounts")
+        }
+        try verifyRetainedData(realm)
+        try realm.write { realm.add(makeDisabledAccount()) }
+        try verifyStorage(realm)
+    }
+
+    private func makeDisabledAccount() -> AccountStorageItem {
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.username = "isolated-cold-start"
+        account.enabled = false
+        account.deviceUuid = "fixture-device"
+        return account
+    }
+
     private func verifyStorage(_ realm: Realm) throws {
-        let storage = CredentialsManager.Storage(jid: owner)
-        XCTAssertTrue(storage.kind == .secret && storage.getSecret()?.isEmpty == false)
-        XCTAssertFalse(storage.validationKey?.isEmpty ?? true)
-        let expected = UserDefaults.standard.integer(forKey: node)
-        XCTAssertGreaterThanOrEqual(expected, 2)
-        XCTAssertEqual(Int(storage.currentCounter()), expected)
-        XCTAssertEqual(CredentialsManager.getXabberDeviceId(for: owner), "fixture-device")
-        XCTAssertTrue(try CredentialsManager.staticGetPushCredentials(for: node).secret.isEmpty == false)
-        XCTAssertTrue(CredentialsManager.shared.validatePincode("682593"))
         XCTAssertEqual(realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner)?.enabled, false)
+        try verifyRetainedData(realm)
+    }
+
+    // Only the checksum of these four simulator-generated UUIDs survives outside Keychain.
+    private func credentialsDigest(secret: String, validationKey: String, pushSecret: String, jwt: String) throws -> Data {
+        let bytes = try JSONEncoder().encode([secret, validationKey, pushSecret, jwt])
+        return Data(SHA256.hash(data: bytes))
+    }
+
+    private func verifyRetainedData(_ realm: Realm) throws {
+        let storage = CredentialsManager.Storage(jid: owner)
+        XCTAssertTrue(storage.kind == .secret)
+        let secret = try XCTUnwrap(storage.getSecret())
+        let validationKey = try XCTUnwrap(storage.validationKey)
+        let push = try CredentialsManager.staticGetPushCredentials(for: node)
+        XCTAssertTrue(push.jid == owner && push.host == "example.invalid" && push.service == "qa")
+        let actual = try credentialsDigest(secret: secret, validationKey: validationKey, pushSecret: push.secret, jwt: push.jwt)
+        let expected = try checkpoint()
+        XCTAssertTrue(actual == expected.credentials, "Synthetic login or push credentials changed")
+        XCTAssertGreaterThanOrEqual(expected.counter, 2)
+        XCTAssertEqual(Int(storage.currentCounter()), expected.counter)
+        XCTAssertEqual(CredentialsManager.getXabberDeviceId(for: owner), "fixture-device")
+        XCTAssertTrue(CredentialsManager.shared.validatePincode("682593"))
         XCTAssertEqual(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: node)?.body, "before restart")
+
+        // Verify without prepare or reconciliation. A missing or replaced identity must fail the next launch.
+        let omemo = try XabberOMEMO2Storage(owner: owner)
+        let snapshot = try XCTUnwrap(omemo.registrationSnapshot(), "Missing protected OMEMO2 state")
+        XCTAssertEqual(snapshot.deviceID, omemoDeviceID)
+        XCTAssertTrue(Data(SHA256.hash(data: snapshot.identityKey)) == expected.identity, "OMEMO2 identity changed")
+        let primary = SignalIdentityStorageItem.genRpimary(owner: owner, jid: owner, deviceId: omemoDeviceID)
+        let marker = try XCTUnwrap(realm.object(ofType: SignalIdentityStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(marker.cryptoBackend, XabberOMEMO2Storage.backend)
+        XCTAssertTrue(marker.identityKey == snapshot.identityKey.base64EncodedString(), "OMEMO2 projection differs")
     }
 }
 #endif

@@ -767,7 +767,7 @@ final class AppRootCoordinator: NSObject {
             pendingRebuildUserInfo = userInfo
             return
         }
-        let accountPresence = AccountManager.shared.accountStorePresence()
+        let accountPresence = AccountManager.shared.accountStorePresence(recoveringDeletions: true)
         guard accountPresence != .unavailable else {
             needsRootRebuild = true
             pendingRebuildUserInfo = userInfo
@@ -800,24 +800,7 @@ final class AppRootCoordinator: NSObject {
             interfaceType: CommonConfigManager.shared.interfaceType
         ) {
         case .onboarding:
-            // A successful last-account Realm deletion can be interrupted before
-            // its post-cleanup callback removes the installation PIN. Reconcile
-            // that state only after Realm has conclusively reported no accounts.
-            do {
-                if try PasscodeCredentialStore.shared.enrollmentState() != .notEnrolled {
-                    try PasscodeCredentialStore.shared.clear()
-                }
-            } catch {
-                needsRootRebuild = true
-                pendingRebuildUserInfo = userInfo
-                _ = PasscodeLockCoordinator.shared.showAccountStoreBlocker(
-                    mainWindow: window
-                ) { [weak self] in
-                    self?.retryRootAfterAccountStoreError()
-                }
-                return
-            }
-            CredentialsManager.shared.clearKeyachain()
+            // An empty Realm is not proof of logout. Only the deletion journal can resume cleanup.
             DispatchQueue.main.async {
                 AccountManager.shared.connectingUsers.accept(Set<String>())
             }
@@ -883,7 +866,7 @@ final class AppRootCoordinator: NSObject {
             ApplicationStateManager.shared.runPincodeTask(animated: false, force: true)
             return
         }
-        let accountPresence = AccountManager.shared.accountStorePresence()
+        let accountPresence = AccountManager.shared.accountStorePresence(recoveringDeletions: true)
         guard accountPresence != .unavailable else {
             (PasscodeLockCoordinator.shared.visibleWindow?.rootViewController
                 as? PasscodeWipeBlockingViewController)?.showAccountStoreError()

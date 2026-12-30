@@ -2382,6 +2382,7 @@ class ModernXabberInputView: UIView {
         case checkOwnDevices
         case checkContactDevices
         case pendingOptOut
+        case localProfileUnavailable
         case skeleton
         case selection
         case search
@@ -3142,7 +3143,7 @@ class ModernXabberInputView: UIView {
         case .record, .recordAndPlay:
             actionView = self.recordButton
         case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices,
-             .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
+             .checkContactDevices, .pendingOptOut, .localProfileUnavailable, .skeleton, .selection, .search:
             return nil
         }
         guard actionView.superview != nil,
@@ -3386,7 +3387,7 @@ class ModernXabberInputView: UIView {
         case .record, .recordAndPlay:
             shouldLayoutRecord = true
         case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices,
-             .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
+             .checkContactDevices, .pendingOptOut, .localProfileUnavailable, .skeleton, .selection, .search:
             shouldLayoutRecord = false
         }
         let shouldShowBotMiniApp = self.botMiniAppAvailable && self.botMiniAppAction != nil
@@ -3800,8 +3801,13 @@ class ModernXabberInputView: UIView {
             self.stateButton.accessibilityIdentifier = nil
             self.stateButton.isEnabled = true
         }
+        if self.state == .localProfileUnavailable && state != .localProfileUnavailable {
+            self.stateButton.titleLabel?.numberOfLines = 1
+            self.stateButton.setTitleColor(nil, for: .disabled)
+            self.stateButton.accessibilityTraits = .button
+        }
         switch state {
-            case .pendingOptOut:
+            case .pendingOptOut, .localProfileUnavailable:
                 self.state = state
                 self.attachButton.isHidden = true
                 self.textField.isHidden = true
@@ -3813,9 +3819,21 @@ class ModernXabberInputView: UIView {
                 self.recordPanel.isHidden = true
                 self.recordAndPlayPanel.isHidden = true
                 self.searchPanel.isHidden = true
-                self.stateButton.accessibilityIdentifier = "omemo.optout.review"
-                self.stateButton.setTitle(L10n.text("omemo_opt_out_review", fallback: "Review encryption request"), for: .normal)
-                self.stateButton.setTitleColor(.systemBlue, for: .normal)
+                if state == .localProfileUnavailable {
+                    self.stateButton.isEnabled = false
+                    self.stateButton.accessibilityTraits = .staticText
+                    self.stateButton.accessibilityIdentifier = "omemo.localProfile.unavailable"
+                    self.stateButton.titleLabel?.numberOfLines = 2
+                    self.stateButton.setTitle(L10n.text(
+                        "xabber_axolotl_storage__localized_error_description__local_omemo_identity_key_pair_is_unavailable",
+                        fallback: "Local OMEMO identity key pair is unavailable"
+                    ), for: .normal)
+                    self.stateButton.setTitleColor(.label, for: .disabled)
+                } else {
+                    self.stateButton.accessibilityIdentifier = "omemo.optout.review"
+                    self.stateButton.setTitle(L10n.text("omemo_opt_out_review", fallback: "Review encryption request"), for: .normal)
+                    self.stateButton.setTitleColor(.systemBlue, for: .normal)
+                }
             case .normal:
                 self.state = state
                 self.attachButton.isHidden =    false
@@ -5757,7 +5775,8 @@ class ModernXabberInputView: UIView {
             return self.currentComposerActionMode == .record
         case .record, .recordAndPlay:
             return true
-        case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices, .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
+        case .identityVerification, .updateSignature, .checkDevices, .checkOwnDevices, .checkContactDevices,
+             .pendingOptOut, .localProfileUnavailable, .skeleton, .selection, .search:
             return false
         }
     }

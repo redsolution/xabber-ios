@@ -6181,15 +6181,10 @@ final class Account: NSObject {
         PrimaryStreamManagementCheckpointStore.shared.invalidate(forOwner: owner)
         APNSManager.shared.sendDeleteRequest(jid: owner, voip: true)
         APNSManager.shared.sendDeleteRequest(jid: owner, voip: false)
-        let keychain = KeychainWrapper(serviceName: CredentialsManager.uniqueServiceName(),
-                                       accessGroup: CredentialsManager.uniqueKeychainAccessGroup())
-        
-        _ = keychain.removeObject(forKey: owner)
-        _ = keychain.removeObject(forKey: [owner, "token"].prp())
         do {
             let realm = try  WRealm.safe()
             if let instance = realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner) {
-                PushNotificationsManager.removeDefaultsForPush(target: instance.node, jid: owner)
+                PushNotificationsManager.removeDefaultsForPush(target: instance.node, jid: owner, removeCredential: false)
                 if commitTransaction {
                     if !realm.isInWriteTransaction {
                         try realm.write {

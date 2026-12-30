@@ -23,6 +23,55 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
         super.tearDown()
     }
 
+    func testMissingLocalProfileShowsKeyWarningInsteadOfOptOutAndPreservesDraft() throws {
+        try withController(type: .omemo) { controller, _ in
+            controller.draftMessageText.accept("Unsent draft")
+            controller.xabberInputView.setComposerText("Unsent draft")
+            let marker = SignalIdentityStorageItem()
+            marker.owner = owner
+            marker.jid = owner
+            marker.deviceId = 41
+            marker.primary = SignalIdentityStorageItem.genRpimary(owner: owner, jid: owner, deviceId: 41)
+            marker.cryptoBackend = XabberOMEMO2Storage.backend
+            try keeper.write { keeper.add(marker) }
+
+            let warning = expectation(for: NSPredicate { _, _ in
+                MainActor.assumeIsolated { controller.xabberInputView.state == .localProfileUnavailable }
+            }, evaluatedWith: controller)
+            wait(for: [warning], timeout: 3)
+            XCTAssertEqual(controller.currentOmemoSendAvailability(), .blockedByLocalProfileUnavailable)
+            let button = controller.xabberInputView.stateButton
+            XCTAssertFalse(button.isHidden)
+            XCTAssertFalse(button.isEnabled)
+            XCTAssertEqual(button.accessibilityIdentifier, "omemo.localProfile.unavailable")
+            XCTAssertTrue(button.currentTitle?.contains("OMEMO") == true)
+            XCTAssertFalse(controller.xabberInputView.isSendButtonEnabled)
+            XCTAssertTrue(controller.xabberInputView.attachButton.isHidden)
+            XCTAssertEqual(controller.draftMessageText.value, "Unsent draft")
+            XCTAssertEqual(controller.xabberInputView.textField.text, "Unsent draft")
+            XCTAssertEqual(try projectedDecision(), .pending)
+            XCTAssertNil(controller.presentedViewController)
+            XCTAssertTrue(try CredentialsManager.shared.getOMEMO2State(for: owner) == nil)
+
+            try keeper.write { keeper.delete(marker) }
+            let review = expectation(for: NSPredicate { _, _ in
+                MainActor.assumeIsolated { controller.xabberInputView.state == .pendingOptOut }
+            }, evaluatedWith: controller)
+            wait(for: [review], timeout: 3)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertTrue(button.accessibilityTraits.contains(.button))
+            XCTAssertEqual(button.accessibilityIdentifier, "omemo.optout.review")
+            try setProjectedDecision(.none)
+            try installTrustedSendProjection()
+            controller.refreshOmemoSendAvailability()
+            XCTAssertEqual(controller.xabberInputView.state, .normal)
+            XCTAssertFalse(controller.xabberInputView.textField.isHidden)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertTrue(button.isHidden)
+            XCTAssertEqual(controller.xabberInputView.textField.text, "Unsent draft")
+        }
+    }
+
     func testPendingOptOutShowsReviewActionAndBlocksEncryptedComposer() throws {
         try withController(type: .omemo) { controller, _ in
             controller.refreshOmemoSendAvailability()

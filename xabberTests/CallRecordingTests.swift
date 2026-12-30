@@ -6,6 +6,106 @@ import Alamofire
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    func testLogoutDiscardsOnlyThisOwnersOutboxBeforeReturningAndCanRepeat() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let owner = "one-\(UUID())@example.test"
+        try CallRecordingOutbox.discardForLogout(owner: owner, in: root)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let first = try pendingRecording(owner: owner, in: root)
+        let partial = try pendingRecording(owner: owner, in: root)
+        let retained = try pendingRecording(owner: "other-" + owner, in: root)
+        try files.removeItem(at: partial)
+        let expected = try files.contentsOfDirectory(atPath: root.path)
+            .filter { $0.hasPrefix(retained.lastPathComponent) }.sorted()
+        let unknown = root.appendingPathComponent("unknown.ogg.json")
+        try Data("malformed".utf8).write(to: unknown)
+
+        try CallRecordingOutbox.discardForLogout(owner: owner, in: root)
+
+        XCTAssertEqual(try Data(contentsOf: unknown), Data("malformed".utf8))
+        try files.removeItem(at: unknown)
+        XCTAssertFalse(files.fileExists(atPath: first.path))
+        XCTAssertEqual(expected.count, 4)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.path).sorted(), expected)
+        try CallRecordingOutbox.discardForLogout(owner: owner, in: root)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.path).sorted(), expected)
+    }
+
+    func testLogoutPreservesOwnershipManifestUntilAllOutboxFilesAreRemoved() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let owner = "one-\(UUID())@example.test"
+        let audio = try pendingRecording(owner: owner, in: root)
+        let manifest = audio.appendingPathExtension("json")
+        let marker = audio.appendingPathExtension("attempt")
+
+        XCTAssertThrowsError(try CallRecordingOutbox.discardForLogout(owner: owner, in: root, remove: { file in
+            if file.lastPathComponent == marker.lastPathComponent { throw CocoaError(.fileWriteNoPermission) }
+            try files.removeItem(at: file)
+        })) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteNoPermission) }
+        XCTAssertTrue(files.fileExists(atPath: manifest.path))
+        XCTAssertFalse(files.fileExists(atPath: audio.path))
+        let late = CallRecordingUpload(owner: owner, gallery: "gallery", sid: "late", peer: "peer", outgoing: false)
+        XCTAssertFalse(try CallRecordingOutbox.stage(late, from: manifest, session: CallRecordingOutbox.session(for: owner),
+                                                     in: root.appendingPathComponent("late")))
+
+        try CallRecordingOutbox.discardForLogout(owner: owner, in: root)
+        XCTAssertTrue(try files.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    func testLogoutPropagatesUnreadableOutboxWithoutDeletingUnattributedAudio() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let owner = "one-\(UUID())@example.test"
+        let audio = try pendingRecording(owner: owner, in: root)
+        let manifest = audio.appendingPathExtension("json")
+        try files.removeItem(at: manifest)
+        try files.createDirectory(at: manifest, withIntermediateDirectories: false)
+
+        XCTAssertThrowsError(try CallRecordingOutbox.discardForLogout(owner: owner, in: root))
+        XCTAssertTrue(files.fileExists(atPath: audio.path))
+        try files.removeItem(at: manifest)
+        try CallRecordingOutbox.discardForLogout(owner: owner, in: root)
+    }
+
+    func testRecordingFinishingAfterLogoutCannotQueueInNewSession() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.ogg")
+        try Data([1]).write(to: source)
+        let outbox = root.appendingPathComponent("outbox")
+        let job = CallRecordingUpload(owner: "one-\(UUID())@example.test", gallery: "gallery",
+                                      sid: "same", peer: "peer", outgoing: false)
+        let oldSession = CallRecordingOutbox.session(for: job.owner)
+        try CallRecordingOutbox.discardForLogout(owner: job.owner, in: outbox)
+        let newSession = CallRecordingOutbox.session(for: job.owner)
+
+        XCTAssertFalse(try CallRecordingOutbox.stage(job, from: source, session: oldSession, in: outbox))
+        XCTAssertFalse(files.fileExists(atPath: outbox.path))
+        XCTAssertTrue(try CallRecordingOutbox.stage(job, from: source, session: newSession, in: outbox))
+        try CallRecordingOutbox.discardForLogout(owner: job.owner, in: outbox)
+        XCTAssertTrue(files.fileExists(atPath: source.path))
+    }
+
+    private func pendingRecording(owner: String, in directory: URL) throws -> URL {
+        let audio = directory.appendingPathComponent(UUID().uuidString + ".ogg")
+        let job = CallRecordingUpload(owner: owner, gallery: "gallery", sid: "same", peer: "peer", outgoing: true)
+        try Data([1]).write(to: audio)
+        try JSONEncoder().encode(job).write(to: audio.appendingPathExtension("json"))
+        let attempt = RecordingUploadAttempt(audio: audio)
+        _ = attempt.finish(saved: false)
+        _ = try attempt.beforeSend()
+        return audio
+    }
+
     @MainActor
     func testGalleryStatusesReplaceOnePrivateNotificationWithPhoneThumbnail() throws {
         let job = CallRecordingUpload(owner: "me@example.org", gallery: "private-gallery",

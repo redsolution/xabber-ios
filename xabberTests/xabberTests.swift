@@ -46487,6 +46487,32 @@ final class EncryptedChatSendAvailabilityPolicyTests: XCTestCase {
         super.tearDown()
     }
 
+    func testLocalProfileCheckNeedsANativeMarkerAndAcceptsOnlyTheMatchingIdentity() {
+        let publicKey = Data(repeating: 1, count: 32)
+        let markers = [41: publicKey.base64EncodedString()]
+        XCTAssertFalse(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: [:]) {
+            XCTFail("An unprepared profile must not trigger a protected read")
+            throw OMEMO2StorageError.stateUnavailable
+        })
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) {
+            throw OMEMO2StorageError.stateUnavailable
+        })
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) { (42, publicKey) })
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) { (41, Data()) })
+        XCTAssertFalse(OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) { (41, publicKey) })
+    }
+
+    func testUnavailableLocalProfileBlocksOnlyEncryptedChatsBeforeRemoteDeviceChecks() throws {
+        let realm = try WRealm.safe()
+        func availability(_ type: ClientSynchronizationManager.ConversationType) -> OmemoSendAvailabilityPolicy.Availability {
+            OmemoSendAvailabilityPolicy.evaluate(owner: "owner@example.test", jid: "peer@example.test",
+                conversationType: type, realm: realm, localProfileUnavailable: true)
+        }
+        XCTAssertEqual(availability(.omemo), .blockedByLocalProfileUnavailable)
+        XCTAssertFalse(availability(.omemo).canSend)
+        XCTAssertEqual(availability(.regular), .canSend)
+    }
+
     func testOwnUntrustedDeviceBlocksInput() {
         let availability = OmemoSendAvailabilityPolicy.evaluate(
             conversationType: .omemo,

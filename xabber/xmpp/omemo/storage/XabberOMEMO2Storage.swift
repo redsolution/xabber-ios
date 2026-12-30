@@ -208,8 +208,8 @@ final class XabberOMEMO2Storage {
     /// Invoked only after a successful receive transaction released the owner lock.
     private var receiveCommitCallback: (() -> Void)?
     var authenticatedReceiveDidCommit: (() -> Void)? {
-        get { synchronized { receiveCommitCallback } }
-        set { synchronized { receiveCommitCallback = newValue } }
+        get { lock.withLock { receiveCommitCallback } }
+        set { lock.withLock { receiveCommitCallback = newValue } }
     }
 
     let owner: String
@@ -223,15 +223,31 @@ final class XabberOMEMO2Storage {
         self.persistence = persistence ?? CredentialsOMEMO2StatePersistence()
         self.now = now
         context = try OMEMO2Context(error: ())
-        Self.locksLock.lock()
-        if let existing = Self.ownerLocks[owner] {
-            lock = existing
-        } else {
+        lock = Self.ownerLock(for: owner)
+    }
+
+    private static func ownerLock(for owner: String) -> NSRecursiveLock {
+        locksLock.withLock {
+            if let existing = ownerLocks[owner] { return existing }
             let created = NSRecursiveLock()
-            Self.ownerLocks[owner] = created
-            lock = created
+            ownerLocks[owner] = created
+            return created
         }
-        Self.locksLock.unlock()
+    }
+
+    // Always acquire the owner lock before the Realm write lock, as in prepare().
+    // Retire handles from this generation after deletion so a queued callback
+    // cannot recreate state or touch the next login's profile.
+    static func withAccountDeletionLock(for owner: String, _ operation: () throws -> Void) rethrows {
+        try ownerLock(for: owner).withLock(operation)
+    }
+
+    static func retireAccountStorage(for owner: String) {
+        locksLock.withLock { ownerLocks[owner] = nil }
+    }
+
+    var isCurrentAccountStorage: Bool {
+        Self.locksLock.withLock { Self.ownerLocks[owner] === lock }
     }
 
     @discardableResult
@@ -1141,9 +1157,10 @@ final class XabberOMEMO2Storage {
         OMEMO2PublicKeyRepresentation.canonicalX25519(key)
     }
 
-    private func synchronized<T>(_ operation: () throws -> T) rethrows -> T {
+    private func synchronized<T>(_ operation: () throws -> T) throws -> T {
         lock.lock()
         defer { lock.unlock() }
+        guard isCurrentAccountStorage else { throw OMEMO2StorageError.stateUnavailable }
         return try operation()
     }
 }

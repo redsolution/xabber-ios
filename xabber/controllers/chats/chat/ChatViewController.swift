@@ -3081,6 +3081,7 @@ class ChatViewController: MessagesViewController {
     var isTrustedDevicesBlockingPanelopen: Bool = false
     internal var omemoOptOutDecisionExecutor: ((OMEMO2OptOutPolicy.Decision, @escaping (Result<Void, Error>) -> Void) -> Void)?
     internal var isOMEMO2OptOutDecisionInFlight = false
+    internal var unavailableOMEMO2ProfileOwner: String?
     internal var omemoComposerSendAdmissionExecutor: ((ComposerMessagePayload, [String], @escaping (String) -> Void) -> Void)?
     internal var omemoComposerEditAdmissionExecutor: ((ComposerMessagePayload, String, @escaping (Bool) -> Void) -> Void)?
     internal var isComposerSendAdmissionInFlight = false

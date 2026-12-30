@@ -422,13 +422,19 @@ class CredentialsManager: NSObject {
 
                 case .credentialRevoked:
                     self.removeCreditionals(for: self.streamManagementEpochKey)
-                    self.isInvalidate = true
-                    self.isBlocked = false
-                    self.callbacks = Array()
+                    self.invalidateCachedCredentials()
                     return nil
                 }
             }
             callbackToRun?()
+        }
+
+        fileprivate func invalidateCachedCredentials() {
+            withLock {
+                isInvalidate = true
+                isBlocked = false
+                callbacks.removeAll()
+            }
         }
         
         public func incrementCounter() {
@@ -618,13 +624,113 @@ class CredentialsManager: NSObject {
         super.init()
     }
     
-    public final func clearKeychain() {
-        Self.clearLastAccountService(service: Self.uniqueServiceName(), accessGroup: Self.uniqueKeychainAccessGroup())
+    // The old KeychainWrapper keys use '_' as a separator, which also occurs in JIDs.
+    // Accept only suffixes written by the account stores, including canonical integer IDs.
+    private static func ownsWrappedKey(_ key: String, owner: String) -> Bool {
+        if key == owner { return true }
+        let prefix = owner + "_"
+        guard key.hasPrefix(prefix) else { return false }
+        let suffix = String(key.dropFirst(prefix.count))
+        switch suffix {
+        case "password", "token", "secret", "counter", "validation_key", "stream-management-credential-epoch",
+             "xabberAccountUUID", "xabberAccountLinked", "xabberAccountToken", "xabberAccountTokenExpire",
+             "xabberDeviceId", "pushEndpointRegistration", "deviceId", "registrationId",
+             "identityKeyPublicKey", "identityKeyPrivateKey":
+            return true
+        default:
+            let parts = suffix.split(separator: "_", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let id = Int(parts[0]), String(id) == parts[0] else { return false }
+            return parts[1] == StoredKeyType.preKey.rawValue || parts[1] == StoredKeyType.signedPreKey.rawValue
+        }
     }
 
-    static func clearLastAccountService(service: String, accessGroup: String) {
-        guard !service.isEmpty, !accessGroup.isEmpty else { return }
-        KeychainWrapper(serviceName: service, accessGroup: accessGroup).removeAllKeys()
+    private static func wrappedCredentialRows(pushOnly: Bool) throws -> [[String: Any]] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.uniqueServiceName(),
+            kSecAttrSynchronizable as String: false,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        if pushOnly {
+            query[kSecAttrAccessGroup as String] = Self.uniqueKeychainAccessGroup()
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        } else {
+            query[kSecReturnPersistentRef as String] = true
+        }
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(status) }
+        guard let rows = result as? [[String: Any]] else { throw OMEMO2KeychainError.invalidValue }
+        return rows
+    }
+
+    private static func wrappedKey(in row: [String: Any]) -> String? {
+        guard let generic = row[kSecAttrGeneric as String] as? Data,
+              let key = String(data: generic, encoding: .utf8),
+              row[kSecAttrAccount as String] as? String == key || row[kSecAttrAccount as String] as? Data == generic
+        else { return nil }
+        return key
+    }
+
+    /// Push nodes share the legacy key namespace. Refuse a collision before the
+    /// password path can remove an existing node by name, even after a logout.
+    final func canWriteLoginCredentials(for owner: String) -> Bool {
+        guard let rows = try? Self.wrappedCredentialRows(pushOnly: true) else { return false }
+        return !rows.contains { row in
+            guard row[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlock as String,
+                  let key = Self.wrappedKey(in: row) else { return false }
+            return Self.ownsWrappedKey(key, owner: owner)
+        }
+    }
+
+    /// Old one-time keys and push nodes may outlive their Realm rows. Enumerate metadata
+    /// for the current service, including the default group used by legacy fallback writes.
+    /// Only individual persistent references and the owner's exact OMEMO namespaces are deleted.
+    final func removeAccountCredentials(for owner: String) throws {
+        let address = owner.split(separator: "@", omittingEmptySubsequences: false)
+        guard address.count == 2, address.allSatisfy({ !$0.isEmpty }), !owner.contains("/") else {
+            throw OMEMO2KeychainError.invalidValue
+        }
+        for row in try Self.wrappedCredentialRows(pushOnly: false) {
+            guard let key = Self.wrappedKey(in: row) else { continue }
+            guard let reference = row[kSecValuePersistentRef as String] as? Data else {
+                throw OMEMO2KeychainError.invalidValue
+            }
+            let removal: [String: Any] = [kSecValuePersistentRef as String: reference]
+            // A push key is an opaque server-issued node, even when it resembles a login key.
+            var push: PushCredentialRecord?
+            if row[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlock as String {
+                var lookup = removal
+                lookup[kSecReturnData as String] = true
+                var value: CFTypeRef?
+                let read = SecItemCopyMatching(lookup as CFDictionary, &value)
+                if read == errSecItemNotFound { continue }
+                guard read == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(read) }
+                guard let data = value as? Data else { throw OMEMO2KeychainError.invalidValue }
+                push = try? JSONDecoder().decode(PushCredentialRecord.self, from: data)
+            }
+            guard push.map({ $0.jid == owner }) ?? Self.ownsWrappedKey(key, owner: owner) else { continue }
+            let deleted = SecItemDelete(removal as CFDictionary)
+            guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+                throw OMEMO2KeychainError.operationFailed(deleted)
+            }
+            if push != nil { try? PushTokenInvalidationStore.live?.removeAll(node: key) }
+        }
+        try removeOMEMO2State(for: owner)
+        if isRunningTests {
+            Self.testStoreLock.lock()
+            Self.testDataStore = Self.testDataStore.filter { !Self.ownsWrappedKey($0.key, owner: owner) }
+            Self.testIntStore = Self.testIntStore.filter { !Self.ownsWrappedKey($0.key, owner: owner) }
+            Self.testStoreLock.unlock()
+        }
+        storageLock.lock()
+        defer { storageLock.unlock() }
+        if let item = storage.first(where: { $0.jid == owner }) {
+            item.invalidateCachedCredentials()
+            storage.remove(item)
+        }
     }
 
     public final func getItem(for jid: String) -> Storage {
@@ -1217,12 +1323,4 @@ class CredentialsManager: NSObject {
         return try JSONDecoder().decode(PushCredentialRecord.self, from: data)
     }
 
-    public final func clearKeyachain() {
-        clearPincodes()
-        clearSignature()
-        if !CommonConfigManager.shared.config.supports_multiaccounts {
-            clearKeychain()
-        }
-    }
-    
 }

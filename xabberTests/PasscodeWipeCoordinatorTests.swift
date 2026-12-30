@@ -17,7 +17,7 @@ final class PasscodeWipeCoordinatorTests: XCTestCase {
     }
 
 
-    func testEmptyHostLastAccountCleanupCannotErasePrimaryMarkerOrService() throws {
+    func testExplicitHostWipeCannotErasePrimaryMarkerOrService() throws {
         guard case .testHost = StorageIdentity.current else { throw XCTSkip("Requires a dedicated host") }
         let base = CredentialsManager.CredentialsStore(
             uniqueServiceName: "xabber.wipe.qa.\(UUID().uuidString)", uniqueAccessGroup: "qa"
@@ -35,14 +35,14 @@ final class PasscodeWipeCoordinatorTests: XCTestCase {
         try host.write(Data([2]), for: key)
 
         try PasscodeWipeTransaction(marker: hosted) {
-            CredentialsManager.clearLastAccountService(service: isolated.uniqueServiceName, accessGroup: group)
+            try PasscodeWipeCoordinator.clearKeychainService(service: isolated.uniqueServiceName, accessGroup: group)
         }.begin()
 
         XCTAssertNil(try host.read(key))
         XCTAssertFalse(try hosted.readPending())
         XCTAssertTrue(try marker.isSpecial())
         XCTAssertEqual(try primary.read(key), Data([1]))
-        CredentialsManager.clearLastAccountService(service: base.uniqueServiceName, accessGroup: group)
+        try PasscodeWipeCoordinator.clearKeychainService(service: base.uniqueServiceName, accessGroup: group)
         XCTAssertNil(try primary.read(key))
     }
 

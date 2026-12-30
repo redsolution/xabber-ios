@@ -126,7 +126,8 @@ extension ChatViewController {
                 owner: self.owner,
                 jid: self.jid,
                 conversationType: self.conversationType,
-                realm: realm
+                realm: realm,
+                localProfileUnavailable: self.unavailableOMEMO2ProfileOwner == self.owner
             )
         } catch {
             DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
@@ -141,11 +142,12 @@ extension ChatViewController {
     internal func onUpdateOmemoSendAvailability(_ reportedAvailability: OmemoSendAvailabilityPolicy.Availability) {
         let availability: OmemoSendAvailabilityPolicy.Availability = conversationType == .regular ? .canSend : reportedAvailability
         switch availability {
-        case .blockedByPendingOptOut:
+        case .blockedByPendingOptOut, .blockedByLocalProfileUnavailable:
             if !self.isTimeSignatureBlockingPanelopen {
                 self.cancelActiveAudioRecordingForLifecycle()
-                self.xabberInputView.changeState(to: .pendingOptOut)
-                self.xabberInputView.stateButton.isEnabled = !self.isOMEMO2OptOutDecisionInFlight
+                let review = availability == .blockedByPendingOptOut
+                self.xabberInputView.changeState(to: review ? .pendingOptOut : .localProfileUnavailable)
+                self.xabberInputView.stateButton.isEnabled = review && !self.isOMEMO2OptOutDecisionInFlight
                 self.isTrustedDevicesBlockingPanelopen = true
             }
         case .blockedByOwnUntrustedDevices:
@@ -294,6 +296,7 @@ extension ChatViewController {
                 self.xabberInputView.state == .checkOwnDevices ||
                 self.xabberInputView.state == .checkContactDevices ||
                 self.xabberInputView.state == .pendingOptOut ||
+                self.xabberInputView.state == .localProfileUnavailable ||
                 self.xabberInputView.state == .identityVerification {
                 self.xabberInputView.changeState(to: .normal)
             }

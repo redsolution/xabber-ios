@@ -210,46 +210,46 @@ final class PasscodeWipeCoordinator {
     private func clearLocalData() throws {
         ChatEncryptedAttachmentReceiver.shared.cancelForPasscodeWipe()
         try PasscodeWipeRealmCleaner.clear()
-        try clearKeychainService()
+        let service = CredentialsManager.uniqueServiceName()
+        let accessGroup = CredentialsManager.uniqueKeychainAccessGroup()
+        try Self.clearKeychainService(service: service, accessGroup: accessGroup)
         URLCache.shared.removeAllCachedResponses()
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
         try clearOwnedFiles()
         try clearDefaults()
         try verifyNotificationsCleared()
         try PasscodeWipeRealmCleaner.verifyFilesAbsent()
-        try verifyKeychainServiceEmpty()
+        try Self.verifyKeychainServiceEmpty(service: service, accessGroup: accessGroup)
         // The enrollment marker is a separate backup-eligible file. Keep it
         // until all other data has been verified, then remove it with PIN keys.
         try PasscodeCredentialStore.shared.clear()
     }
 
-    private func keychainQueries() throws -> [[String: Any]] {
-        let service = CredentialsManager.uniqueServiceName()
+    private static func keychainQueries(service: String, accessGroup: String) throws -> [[String: Any]] {
         guard !service.isEmpty else { throw PasscodeWipeError.missingKeychainService }
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrSynchronizable as String: kCFBooleanFalse as Any
         ]
-        let accessGroup = CredentialsManager.uniqueKeychainAccessGroup()
         guard !accessGroup.isEmpty else { return [base] }
         var grouped = base
         grouped[kSecAttrAccessGroup as String] = accessGroup
         return [grouped, base]
     }
 
-    private func clearKeychainService() throws {
-        for query in try keychainQueries() {
+    static func clearKeychainService(service: String, accessGroup: String) throws {
+        for query in try keychainQueries(service: service, accessGroup: accessGroup) {
             let status = SecItemDelete(query as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw PasscodeWipeError.keychain(status)
             }
         }
-        try verifyKeychainServiceEmpty()
+        try Self.verifyKeychainServiceEmpty(service: service, accessGroup: accessGroup)
     }
 
-    private func verifyKeychainServiceEmpty() throws {
-        for query in try keychainQueries() {
+    private static func verifyKeychainServiceEmpty(service: String, accessGroup: String) throws {
+        for query in try keychainQueries(service: service, accessGroup: accessGroup) {
             let status = SecItemCopyMatching(query as CFDictionary, nil)
             guard status == errSecItemNotFound else {
                 throw PasscodeWipeError.keychain(status)

@@ -422,54 +422,107 @@ struct RecordingUploadAttempt {
 // Only private snapshots made before export may be uploaded. Files in Documents
 // can be replaced by the user or a file provider between attempts.
 enum CallRecordingOutbox {
+    private struct ManifestOwner: Decodable { let owner: String }
     private static let queue = DispatchQueue(label: "com.xabber.call.outbox", qos: .utility)
     private static var active = Set<URL>()
+    private static let sessionLock = NSLock()
+    private static var sessions: [String: UUID] = [:]
+    private static var pendingLogout = Set<String>()
     private static var root: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("PendingCallRecordings", isDirectory: true)
     }
 
-    static func stage(_ job: CallRecordingUpload, from source: URL) throws {
-        let fm = FileManager.default
-        var directory = root
-        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try directory.setResourceValues(values)
-        let audio = directory.appendingPathComponent(source.lastPathComponent)
-        try fm.copyItem(at: source, to: audio)
-        do {
-            try JSONEncoder().encode(job).write(to: audio.appendingPathExtension("json"),
-                                                options: [.atomic, .completeFileProtectionUnlessOpen])
-        } catch {
-            try? fm.removeItem(at: audio)
-            throw error
+    // Recording finalization and gallery callbacks can arrive after a new login with the same JID.
+    static func session(for owner: String) -> UUID {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard !pendingLogout.contains(owner) else { return UUID() }
+        if let current = sessions[owner] { return current }
+        let current = UUID()
+        sessions[owner] = current
+        return current
+    }
+
+    private static func isCurrent(_ session: UUID, owner: String) -> Bool {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return sessions[owner] == session
+    }
+
+    static func stage(_ job: CallRecordingUpload, from source: URL, session: UUID, in directory: URL = root) throws -> Bool {
+        try queue.sync {
+            guard isCurrent(session, owner: job.owner) else { return false }
+            let fm = FileManager.default
+            var directory = directory
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try directory.setResourceValues(values)
+            let audio = directory.appendingPathComponent(source.lastPathComponent)
+            try fm.copyItem(at: source, to: audio)
+            do {
+                try JSONEncoder().encode(job).write(to: audio.appendingPathExtension("json"),
+                                                    options: [.atomic, .completeFileProtectionUnlessOpen])
+                return true
+            } catch {
+                try? fm.removeItem(at: audio)
+                throw error
+            }
         }
     }
 
-    static func resume(owner: String) { process(owner: owner, remove: false) }
-    static func discard(owner: String) { process(owner: owner, remove: true) }
+    static func discard(owner: String) {
+        do { try discardForLogout(owner: owner) }
+        catch { NSLog("Could not discard queued call recordings") }
+    }
 
-    private static func process(owner: String, remove: Bool) {
+    static func discardForLogout(owner: String, in directory: URL = root,
+                                 remove: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) throws {
+        try queue.sync {
+            sessionLock.lock()
+            pendingLogout.insert(owner)
+            sessions.removeValue(forKey: owner)
+            sessionLock.unlock()
+            let files: [URL]
+            do { files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
+            catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { files = [] }
+            for manifest in files where manifest.pathExtension == "json" {
+                let data = try Data(contentsOf: manifest)
+                guard let job = try? JSONDecoder().decode(ManifestOwner.self, from: data),
+                      job.owner == owner else { continue }
+                active.remove(manifest)
+                let audio = manifest.deletingPathExtension()
+                // Remove the upload source first. Leave proof of ownership until cleanup is complete.
+                for file in [audio, audio.appendingPathExtension("attempt"), audio.appendingPathExtension("failed"), manifest] {
+                    do { try remove(file) }
+                    catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile { continue }
+                }
+            }
+            // A failed cleanup stays blocked until the durable logout journal retries it.
+            sessionLock.lock()
+            pendingLogout.remove(owner)
+            sessionLock.unlock()
+        }
+    }
+
+    static func resume(owner: String) {
+        let generation = session(for: owner)
         queue.async {
             let fm = FileManager.default
-            guard let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+            guard isCurrent(generation, owner: owner),
+                  let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
             for manifest in files where manifest.pathExtension == "json" {
                 guard let data = try? Data(contentsOf: manifest),
                       let job = try? JSONDecoder().decode(CallRecordingUpload.self, from: data),
                       job.owner == owner else { continue }
                 let audio = manifest.deletingPathExtension()
                 let attempt = RecordingUploadAttempt(audio: audio)
-                if remove {
-                    attempt.discard()
-                    try? fm.removeItem(at: manifest)
-                    try? fm.removeItem(at: audio)
-                    continue
-                }
                 guard active.insert(manifest).inserted else { continue }
                 let finish: (Bool) -> Void = { saved in
                     queue.async {
-                        guard active.remove(manifest) != nil, fm.fileExists(atPath: manifest.path) else { return }
+                        guard active.remove(manifest) != nil, isCurrent(generation, owner: owner),
+                              fm.fileExists(atPath: manifest.path) else { return }
                         attempt.finish(saved: saved).post(for: job)
                         if saved {
                             try? fm.removeItem(at: manifest)
@@ -490,7 +543,8 @@ enum CallRecordingOutbox {
                     let byteCount = size
                     let retry = attempt.needsReconciliation
                     DispatchQueue.main.async {
-                        guard let account = AccountManager.shared.find(for: owner),
+                        guard isCurrent(generation, owner: owner),
+                              let account = AccountManager.shared.find(for: owner),
                               job.matches(owner: owner, gallery: AccountGalleryConfiguration(owner: owner).currentGalleryIdentity,
                                           encrypted: SettingManager.shared.encryptRegularChatAttachments(for: owner)) else {
                             queue.async { active.remove(manifest) }
@@ -499,13 +553,13 @@ enum CallRecordingOutbox {
                         account.cloudStorage.uploadRecording(job, audio: audio, size: byteCount, hash: hash,
                             retry: retry, beforeSend: { ready in
                                 queue.async {
-                                    guard fm.fileExists(atPath: manifest.path) else {
+                                    guard isCurrent(generation, owner: owner), fm.fileExists(atPath: manifest.path) else {
                                         DispatchQueue.main.async { ready(false) }
                                         return
                                     }
                                     do {
                                         try attempt.beforeSend()?.post(for: job)
-                                        DispatchQueue.main.async { ready(true) }
+                                        DispatchQueue.main.async { ready(isCurrent(generation, owner: owner)) }
                                     } catch {
                                         DispatchQueue.main.async { ready(false) }
                                     }
@@ -522,6 +576,7 @@ enum CallRecordingOutbox {
 
 final class CallRecordingWriter {
     private var upload: CallRecordingUpload?
+    private let uploadSession: UUID?
     private var sampleCount = 0
     private var meter = CallRecordingMeter()
     let callbacks = DispatchGroup()
@@ -539,6 +594,7 @@ final class CallRecordingWriter {
 
     init(upload: CallRecordingUpload? = nil, announce: Bool = true) throws {
         self.upload = upload
+        self.uploadSession = upload.map { CallRecordingOutbox.session(for: $0.owner) }
         if announce {
             guard let data = NSDataAsset(name: "CallRecordingNotice")?.data, !data.isEmpty else {
                 throw CocoaError(.fileReadNoSuchFile)
@@ -607,8 +663,8 @@ final class CallRecordingWriter {
                     job.levels = meter.levels
                     upload = job
                     do {
-                        if !job.gallery.isEmpty {
-                            try CallRecordingOutbox.stage(job, from: url)
+                        if !job.gallery.isEmpty, let uploadSession,
+                           try CallRecordingOutbox.stage(job, from: url, session: uploadSession) {
                             CallRecordingOutbox.resume(owner: job.owner)
                         }
                     } catch {

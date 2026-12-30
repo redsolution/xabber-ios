@@ -595,10 +595,44 @@ extension ChatViewController {
         
     }
     
+    private func observeLocalOMEMO2Profile(in realm: Realm) {
+        let owner = self.owner
+        let identities = realm.objects(SignalIdentityStorageItem.self)
+            .filter("owner == %@ AND jid == %@ AND cryptoBackend == %@", owner, owner, XabberOMEMO2Storage.backend)
+        // Copy only public markers across queues. Ordinary composer and trust changes
+        // reuse the result without loading the protected account on the main thread.
+        let markers = Observable.collection(from: identities)
+            .map { rows -> [Int: String] in
+                rows.reduce(into: [:]) { $0[$1.deviceId] = $1.identityKey ?? "" }
+            }
+            .distinctUntilChanged()
+        let activation = chatNotificationCenter.rx.notification(UIApplication.didBecomeActiveNotification)
+            .map { _ in () }
+            .startWith(())
+        Observable.combineLatest(markers, activation) { markers, _ in markers }
+            .observe(on: ConcurrentDispatchQueueScheduler(qos: .userInitiated))
+            .map { markers in
+                OmemoSendAvailabilityPolicy.localProfileUnavailable(markers: markers) {
+                    let storage = try XabberOMEMO2Storage(owner: owner)
+                    let bundle = try storage.localBundle()
+                    return (bundle.deviceID, bundle.identityKey)
+                }
+            }
+            .observe(on: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self] unavailable in
+                guard let self, self.owner == owner, self.conversationType.isEncrypted else { return }
+                let unavailableOwner = unavailable ? owner : nil
+                guard self.unavailableOMEMO2ProfileOwner != unavailableOwner else { return }
+                self.unavailableOMEMO2ProfileOwner = unavailableOwner
+                self.refreshOmemoSendAvailability()
+            }).disposed(by: bag)
+    }
+
     final func encryptedSubscribtions() throws {
         if !self.conversationType.isEncrypted { return }
 
         let realm = try Realm()
+        observeLocalOMEMO2Profile(in: realm)
         if CommonConfigManager.shared.config.required_time_signature_for_messages {
             let certsCollection = realm.objects(X509StorageItem.self).filter("owner == %@ AND jid == %@", self.owner, self.jid)
             

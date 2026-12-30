@@ -48,7 +48,8 @@ enum XabberRealmSchema {
     /// Schema 38 stores the last accepted sync message and pending first-page proof.
     /// Schema 39 records the provenance of new uploads. Historical gallery entries carry no receipt.
     /// Schema 40 adds optional formatting. Existing drafts continue to load as plain text.
-    static let current: UInt64 = 40
+    /// Schema 41 adds an empty logout journal. No existing account implies a pending deletion.
+    static let current: UInt64 = 41
 }
 
 

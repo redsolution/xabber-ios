@@ -58,12 +58,14 @@ struct OmemoSendAvailabilityPolicy {
         case blockedByOwnUntrustedDevices
         case blockedByNoTrustedContactDevices
         case blockedByPendingOptOut
+        case blockedByLocalProfileUnavailable
 
         var canSend: Bool {
             switch self {
             case .canSend, .canSendWithUntrustedContactDeviceWarning:
                 return true
-            case .blockedByOwnUntrustedDevices, .blockedByNoTrustedContactDevices, .blockedByPendingOptOut:
+            case .blockedByOwnUntrustedDevices, .blockedByNoTrustedContactDevices,
+                 .blockedByPendingOptOut, .blockedByLocalProfileUnavailable:
                 return false
             }
         }
@@ -96,13 +98,28 @@ struct OmemoSendAvailabilityPolicy {
         return .canSend
     }
 
+    /// Only a previously prepared local identity requires a protected counterpart.
+    /// This presentation check never prepares a new identity or authorizes a send.
+    static func localProfileUnavailable(
+        markers: [Int: String],
+        readIdentity: () throws -> (deviceID: Int, identityKey: Data)
+    ) -> Bool {
+        guard !markers.isEmpty else { return false }
+        guard let local = try? readIdentity() else { return true }
+        return markers[local.deviceID] != local.identityKey.base64EncodedString()
+    }
+
     static func evaluate(
         owner: String,
         jid: String,
         conversationType: ClientSynchronizationManager.ConversationType,
-        realm: Realm
+        realm: Realm,
+        localProfileUnavailable: Bool = false
     ) -> Availability {
         guard conversationType != .regular else { return .canSend }
+        if conversationType.isEncrypted && localProfileUnavailable {
+            return .blockedByLocalProfileUnavailable
+        }
         if OMEMO2OptOutPolicy.projectedDecision(owner: owner, jid: jid, realm: realm) == .pending {
             return .blockedByPendingOptOut
         }
@@ -265,6 +282,11 @@ extension OmemoManager {
         let bindingChanged = currentDevice.map { $0.omemoDeviceId != bundle.deviceID } ?? false
         guard changed || bindingChanged else { return }
         try realm.write {
+            // The public bundle may have been read just before logout committed.
+            guard omemo2Storage?.isCurrentAccountStorage == true,
+                  realm.object(ofType: PendingAccountCredentialDeletion.self, forPrimaryKey: owner) == nil,
+                  !identity.isInvalidated, !device.isInvalidated, currentDevice?.isInvalidated != true
+            else { throw OMEMO2StorageError.stateUnavailable }
             if bindingChanged { currentDevice?.omemoDeviceId = bundle.deviceID }
             // Repairing a local session association is independent of key
             // publication and cannot manufacture PEP device-list membership.
