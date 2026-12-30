@@ -148,6 +148,24 @@ final class ChatCollectionPrefetchTests: XCTestCase {
         XCTAssertTrue(sizes(CGSize(width: 400, height: 800), width: 288).isEmpty)
     }
 
+    func testCaptionChangeInvalidatesPreviousPortraitSizeAndPrefetchMatchesNewFrame() throws {
+        let screen = CGSize(width: 1170, height: 2532)
+        let plain = ChatMediaGridLayoutCalculator.layout(sizes: [screen], maxWidth: 310)
+        let expected = ChatMediaGridLayoutCalculator.layout(sizes: [screen], maxWidth: 310, hasCaption: true)
+        let image = ImageAttachment(primary: "screen", url: URL(fileURLWithPath: "/screen.jpg"), size: screen)
+        let value = ChatCollectionPrefetchItem(
+            messagePrimary: "message", owner: "owner@example.com", jid: "chat@example.com", avatarURL: nil,
+            media: [.image(image)], measuredGrid: plain, mediaMaxWidth: 310, hasCaption: true,
+            locations: [], contacts: []
+        )
+        XCTAssertTrue(value.measuredSizes.isEmpty)
+        let resources = ChatCollectionPrefetchPlanner.resources(
+            for: value, indexPath: IndexPath(item: 0, section: 0), context: .empty()
+        )
+        guard case .image(_, let request) = try XCTUnwrap(resources.first) else { return XCTFail("Missing photo") }
+        XCTAssertEqual(request.displaySize.cgSize, expected.size)
+    }
+
     func testPrefetchUsesMeasuredMediaFramesBeforeFallbackContainerSize() throws {
         let url = URL(fileURLWithPath: "/photo")
         let grid = ChatMediaGridLayoutCalculator.layout(sizes: [CGSize(width: 800, height: 400)], maxWidth: 288)

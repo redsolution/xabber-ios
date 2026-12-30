@@ -7,6 +7,64 @@ final class ChatMediaCellHitAreaTests: XCTestCase {
     private let width: CGFloat = 765.5
     private let indexPath = IndexPath(item: 0, section: 0)
 
+    func testCaptionedScreenshotFillsBubbleAndRestoresFitWhenCaptionIsRemoved() throws {
+        let screen = CGSize(width: 1170, height: 2532)
+        var item = message(primary: "screen", image: true)
+        item.images[0].size = screen
+        item.kind = .attributedText(NSAttributedString(string: String(repeating: "A screenshot with a long caption. ", count: 4),
+                                                       attributes: [.font: UIFont.systemFont(ofSize: 17)]))
+        let wide = attributes(for: item, width: 390)
+        let cell = TextMessageCell(frame: wide.frame)
+        cell.configureForAppearancePreview(with: item)
+        cell.apply(wide)
+        let tile = try XCTUnwrap(cell.imagesView.views.first)
+        XCTAssertEqual(cell.mediaView.frame.minX, 2, accuracy: 0.01)
+        XCTAssertEqual(cell.mediaView.frame.maxX, cell.containerView.bounds.maxX - 2, accuracy: 0.01)
+        XCTAssertEqual(tile.frame, cell.mediaView.bounds)
+        XCTAssertEqual(tile.frame.width, 310, accuracy: 0.01)
+        let fractionShown = tile.frame.height / tile.frame.width * screen.width / screen.height
+        XCTAssertGreaterThanOrEqual(fractionShown, 0.85)
+        XCTAssertLessThan(fractionShown, 1)
+        tile.showThumbnail(.init(image: UIImage(), pixelSize: .init(width: 1170, height: 2532), source: .loader))
+        XCTAssertEqual(tile.contentMode, .scaleAspectFill)
+        XCTAssertTrue(tile.clipsToBounds)
+        XCTAssertGreaterThanOrEqual(cell.labelContainer.frame.minY, cell.mediaView.frame.maxY)
+        XCTAssertLessThanOrEqual(cell.labelContainer.frame.maxY, cell.containerView.bounds.maxY)
+
+        item.kind = .attributedText(NSAttributedString(string: ""))
+        let plain = attributes(for: item, width: 390)
+        cell.frame = plain.frame
+        cell.apply(plain)
+        XCTAssertTrue(tile === cell.imagesView.views.first)
+        XCTAssertTrue(tile.fitsWholeImage)
+        XCTAssertGreaterThan(tile.frame.width, 210)
+        XCTAssertLessThan(tile.frame.width, 310)
+        XCTAssertEqual(tile.frame.width / tile.frame.height, screen.width / screen.height, accuracy: 0.001)
+        XCTAssertEqual(tile.frame, cell.mediaView.bounds)
+    }
+
+    func testCaptionedVideoAndForwardUseTheSamePortraitPolicyWhenBoundAfterLayout() throws {
+        var item = message(primary: "video", image: false)
+        let size = CGSize(width: 1170, height: 2532)
+        item.videos = [VideoAttachment(primary: "clip", url: nil, size: size, duration: 1, downloaded: false)]
+        item.forwards = [MessageAttachment(primary: "forward", author: "A", jid: item.jid, outgoing: false,
+            textMessage: NSAttributedString(string: String(repeating: "Long caption ", count: 12)),
+            images: [ImageAttachment(primary: "screen", size: size)], videos: [], files: [], audios: [],
+            timeMarker: NSAttributedString(string: "12:00"), subforwards: [])]
+        let layout = attributes(for: item, width: 390)
+        let cell = TextMessageCell(frame: layout.frame)
+        cell.apply(layout)
+        cell.configureForAppearancePreview(with: item)
+        let clip = try XCTUnwrap(cell.videosView.views.first)
+        XCTAssertEqual(clip.contentMode, .scaleAspectFill)
+        XCTAssertEqual(clip.frame.width, cell.containerView.bounds.width - 4, accuracy: 0.01)
+        let quote = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+        let photo = try XCTUnwrap(quote.imagesView.views.first)
+        XCTAssertEqual(photo.frame.width, quote.containerView.bounds.width, accuracy: 0.01)
+        XCTAssertFalse(photo.fitsWholeImage)
+        XCTAssertEqual(photo.frame.height / photo.frame.width, clip.frame.height / clip.frame.width, accuracy: 0.001)
+    }
+
     func testMixedMosaicBindsInMessageOrderAndReflowsWithoutRecreatingTiles() throws {
         var item = message(primary: "mixed", image: false)
         item.images = [1, 3, 5].map { ImageAttachment(primary: "p\($0)", size: CGSize(square: 800), mediaIndex: $0) }

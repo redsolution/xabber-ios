@@ -104,6 +104,11 @@ protocol MessageType {
 }
 
 extension MessageType {
+    var hasMediaCaption: Bool {
+        guard !images.isEmpty || !videos.isEmpty, case .attributedText(let text) = kind else { return false }
+        return text.length > 0
+    }
+
     var linkPreviews: [ChatLinkPreview] { [] }
     var botKeyboardPreviewRows: [[String]] { [] }
     var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { [] }

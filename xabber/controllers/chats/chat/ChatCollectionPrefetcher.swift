@@ -178,6 +178,7 @@ struct ChatCollectionPrefetchItem: Hashable {
     let media: [Media]
     let measuredSizes: [ChatCollectionPrefetchSize]
     let mediaMaxWidth: CGFloat?
+    let hasCaption: Bool
     let locations: [ChatCollectionPrefetchLocationReference]
     let contacts: [ChatCollectionPrefetchContactReference]
 
@@ -192,6 +193,7 @@ struct ChatCollectionPrefetchItem: Hashable {
         media: [ChatMediaGridItem]? = nil,
         measuredGrid: ChatMediaGridLayout = .empty,
         mediaMaxWidth: CGFloat? = nil,
+        hasCaption: Bool = false,
         images: [ChatCollectionPrefetchImageReference] = [],
         videos: [ChatCollectionPrefetchVideoReference] = [],
         locations: [ChatCollectionPrefetchLocationReference],
@@ -211,12 +213,14 @@ struct ChatCollectionPrefetchItem: Hashable {
             let photos = images.prefix(limit).map(Media.image)
             self.media = photos + videos.prefix(limit - photos.count).map(Media.video)
         }
-        if !measuredGrid.frames.isEmpty, measuredGrid.matches(sizes: self.media.map(\.sourceSize), maxWidth: mediaMaxWidth) {
+        if !measuredGrid.frames.isEmpty,
+           measuredGrid.matches(sizes: self.media.map(\.sourceSize), maxWidth: mediaMaxWidth, hasCaption: hasCaption) {
             self.measuredSizes = measuredGrid.frames.map { .init(width: $0.width, height: $0.height) }
         } else {
             self.measuredSizes = []
         }
         self.mediaMaxWidth = mediaMaxWidth
+        self.hasCaption = hasCaption
         self.locations = locations
         self.contacts = contacts
     }
@@ -518,7 +522,8 @@ enum ChatCollectionPrefetchPlanner {
         if item.measuredSizes.count == item.media.count { return item.measuredSizes }
         let grid = ChatMediaGridLayoutCalculator.layout(
             sizes: item.media.map(\.sourceSize),
-            maxWidth: item.mediaMaxWidth ?? CGFloat(context.mediaContainerSize.width)
+            maxWidth: item.mediaMaxWidth ?? CGFloat(context.mediaContainerSize.width),
+            hasCaption: item.hasCaption
         )
         return grid.frames.map { .init(width: $0.width, height: $0.height) }
     }
@@ -695,6 +700,7 @@ extension ChatViewController.Datasource {
             media: ChatMediaGridItem.ordered(images: images, videos: videos),
             measuredGrid: measuredGrid,
             mediaMaxWidth: mediaMaxWidth,
+            hasCaption: hasMediaCaption,
             locations: locations.map {
                 ChatCollectionPrefetchLocationReference(
                     primary: $0.primary,

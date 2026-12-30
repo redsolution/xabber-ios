@@ -71,9 +71,14 @@ final class InlineMediaGridView: ModernContainerView {
         videosView.isHidden = clips.isEmpty
         imagesView.updateContent(photos, representedBy: primary, owner: owner, frames: photoFrames)
         videosView.updateContent(clips, representedBy: primary, owner: owner, frames: clipFrames)
-        if let photo = imagesView.views.first { photo.fitsWholeImage = items.count == 1 }
-        videosView.views.first?.contentMode = items.count == 1 ? .scaleAspectFit : .scaleAspectFill
+        updateContentMode()
         updateOverflow()
+    }
+
+    private func updateContentMode() {
+        let fit = items.count == 1 && !grid.cropsSingleItem
+        imagesView.views.first?.fitsWholeImage = fit
+        videosView.views.first?.contentMode = fit ? .scaleAspectFit : .scaleAspectFill
     }
 
     func apply(_ layout: ChatMediaGridLayout, frame: CGRect) {
@@ -95,6 +100,7 @@ final class InlineMediaGridView: ModernContainerView {
                 videoIndex += 1
             }
         }
+        updateContentMode()
         imagesView.refreshThumbnailBindings()
         videosView.refreshThumbnailBindings()
         updateOverflow()

@@ -78,15 +78,18 @@ enum ChatMessageLayoutCalculator {
                 for: message.timeMarkerText,
                 maxWidth: maxWidth
             ).margin(width: message.indicator == .none ? 10 : 24, height: 2)
+            // Keep the text insets inside the same width as the media block.
+            let hasCaption = message.hasMediaCaption
+            let textWidth = hasCaption ? max(1, maxWidth - messageLabelInsets.horizontal) : maxWidth
             let authorSize = labelSize(
                 for: message.attributedAuthor,
-                maxWidth: maxWidth
+                maxWidth: textWidth
             ).margin(width: messageLabelInsets.horizontal, height: messageLabelInsets.vertical)
-            let labelSize = inlineLabelSize(for: message, maxWidth: maxWidth)
+            let labelSize = inlineLabelSize(for: message, maxWidth: textWidth)
             let cards = message.linkPreviews.map {
-                ChatLinkPreviewLayout($0, width: maxWidth, category: UIContentSizeCategory(rawValue: context.contentSizeCategory))
+                ChatLinkPreviewLayout($0, width: textWidth, category: UIContentSizeCategory(rawValue: context.contentSizeCategory))
             }
-            let cardsSize = CGSize(width: cards.isEmpty ? 0 : maxWidth + messageLabelInsets.horizontal,
+            let cardsSize = CGSize(width: cards.isEmpty ? 0 : textWidth + messageLabelInsets.horizontal,
                                    height: cards.reduce(0) { $0 + $1.height + ChatLinkPreviewLayout.spacing })
             let maxFilesWidth = max(labelSize.width, CommonMessageSizeCalculator.inlineFileViewWidth)
             let maxContactsWidth = max(labelSize.width, CommonMessageSizeCalculator.inlineContactViewWidth)
@@ -107,7 +110,8 @@ enum ChatMessageLayoutCalculator {
                 maxWidth: maxFilesWidth,
                 addsTrailingPadding: true
             )
-            let media = mediaLayout(images: message.images, videos: message.videos, width: maxWidth - 4)
+            let media = mediaLayout(images: message.images, videos: message.videos, width: maxWidth - 4,
+                                    hasCaption: hasCaption)
             let mediaSize = media.size.margin(width: 4, height: 4)
             let locationsSize = ChatLocationAttachmentLayoutPolicy.inlineSize(
                 for: message.locations,
@@ -118,7 +122,7 @@ enum ChatMessageLayoutCalculator {
                 maxWidth: maxWidth
             )
             let keyboardRows = message.botKeyboardPreviewRows.filter { !$0.isEmpty }
-            let forwards = attachmentLayouts(message.forwards)
+            let forwards = attachmentLayouts(message.forwards, insideCaptionedMedia: hasCaption)
             let isImageMessage = message.images.isNotEmpty ||
                 message.videos.isNotEmpty || message.locations.isNotEmpty
             let timeMarkerWithBackplate = isImageMessage &&
@@ -250,7 +254,7 @@ enum ChatMessageLayoutCalculator {
             // Premeasure both variants so a failed image never measures text during scrolling.
             for (index, card) in message.linkPreviews.enumerated() where card.image != nil {
                 layout.linkPreviewFallbacks[index] = ChatLinkPreviewLayout(
-                    card, width: maxWidth, category: UIContentSizeCategory(rawValue: context.contentSizeCategory),
+                    card, width: textWidth, category: UIContentSizeCategory(rawValue: context.contentSizeCategory),
                     showImage: false
                 )
             }
@@ -407,23 +411,29 @@ enum ChatMessageLayoutCalculator {
         }
 
         private func attachmentLayouts(
-            _ attachments: [MessageAttachment]
+            _ attachments: [MessageAttachment], insideCaptionedMedia: Bool
         ) -> [MessageAttachmentSizes] {
-            let maxWidth = messageContainerMaxWidth(inlineLevel: 1)
+            let quotedWidth = messageContainerMaxWidth(inlineLevel: 1)
             return attachments.map { attachment in
+                let hasCaption = (!attachment.images.isEmpty || !attachment.videos.isEmpty)
+                    && (attachment.textMessage?.length ?? 0) > 0
+                // The quote adds 12 points outside its contents, including 8 for indentation.
+                let maxWidth = insideCaptionedMedia || hasCaption ? max(1, quotedWidth - 4) : quotedWidth
+                let textWidth = hasCaption ? max(1, maxWidth - 4) : maxWidth
                 let timeMarker = labelSize(
                     for: attachment.timeMarker,
                     maxWidth: maxWidth
                 ).margin(width: 8, height: 2)
                 let author = labelSize(
                     for: attachment.attributedAuthor,
-                    maxWidth: maxWidth
+                    maxWidth: textWidth
                 ).margin(width: 4, height: 2)
                 let text = labelSize(
                     for: attachment.textMessage,
-                    maxWidth: maxWidth
+                    maxWidth: textWidth
                 ).margin(width: 4, height: 0)
-                let media = mediaLayout(images: attachment.images, videos: attachment.videos, width: maxWidth)
+                let media = mediaLayout(images: attachment.images, videos: attachment.videos, width: maxWidth,
+                                        hasCaption: hasCaption)
                 let mediaSize = media.size.margin(width: 0, height: CommonMessageSizeCalculator.attachmentPadding.vertical)
                 let locations = ChatLocationAttachmentLayoutPolicy.inlineSize(
                     for: attachment.locations,
@@ -508,12 +518,14 @@ enum ChatMessageLayoutCalculator {
             )
         }
 
-        private func mediaLayout(images: [ImageAttachment], videos: [VideoAttachment], width: CGFloat) -> ChatMediaGridLayout {
+        private func mediaLayout(images: [ImageAttachment], videos: [VideoAttachment],
+                                 width: CGFloat, hasCaption: Bool) -> ChatMediaGridLayout {
             guard !images.isEmpty || !videos.isEmpty else { return .empty }
             let items = ChatMediaGridItem.ordered(images: images, videos: videos)
             return ChatMediaGridLayoutCalculator.layout(
                 sizes: items.prefix(ChatMediaGridLayoutCalculator.visibleLimit).map(\.size),
-                maxWidth: max(1, width)
+                maxWidth: max(1, width),
+                hasCaption: hasCaption
             )
         }
 

@@ -18,11 +18,13 @@ final class ChatMediaGridLayoutCalculatorTests: XCTestCase {
         }
     }
 
-    func testSingleItemFitsByItsLongSideWithoutCropping() {
-        for size in [portrait, landscape, square, CGSize(width: 60, height: 300)] {
+    func testUncaptionedSinglePreservesAspectAndCanUseMoreHeightThanWidth() {
+        for size in [portrait, landscape, square, CGSize(width: 3, height: 4), CGSize(width: 60, height: 300)] {
             let grid = layout([size])
             XCTAssertEqual(grid.frames, [CGRect(origin: .zero, size: grid.size)])
-            XCTAssertEqual(max(grid.size.width, grid.size.height), 300)
+            XCTAssertLessThanOrEqual(grid.size.width, 300)
+            XCTAssertLessThanOrEqual(grid.size.height, 480)
+            XCTAssertEqual(grid.size.height, min(480, 300 * size.height / size.width), accuracy: 0.001)
             XCTAssertEqual(grid.size.width / grid.size.height, size.width / size.height, accuracy: 0.0001)
         }
     }
@@ -33,10 +35,40 @@ final class ChatMediaGridLayoutCalculatorTests: XCTestCase {
             let tall = layout([CGSize(width: 1, height: 10_000)], width: width)
             let wide = layout([CGSize(width: 10_000, height: 1)], width: width)
 
-            XCTAssertEqual(tall.size, CGSize(width: shortSide, height: width))
+            XCTAssertEqual(tall.size, CGSize(width: shortSide, height: width * 1.6))
             XCTAssertEqual(wide.size, CGSize(width: width, height: shortSide))
             XCTAssertEqual(tall.frames, [CGRect(origin: .zero, size: tall.size)])
             XCTAssertEqual(wide.frames, [CGRect(origin: .zero, size: wide.size)])
+        }
+    }
+
+    func testCaptionedScreenshotCropsOnlySlightlyAndExtremeCapturesRemainReadableInFull() {
+        for width: CGFloat in [240, 310, 416] {
+            let screen = CGSize(width: 1170, height: 2532)
+            let grid = ChatMediaGridLayoutCalculator.layout(sizes: [screen], maxWidth: width, hasCaption: true)
+            XCTAssertEqual(grid.size.width, width)
+            XCTAssertEqual(grid.size.height, width * 1.9, accuracy: 0.001)
+            XCTAssertTrue(grid.cropsSingleItem)
+            XCTAssertGreaterThan(grid.size.height / width * screen.width / screen.height, 0.85)
+            let tall = ChatMediaGridLayoutCalculator.layout(
+                sizes: [CGSize(width: 400, height: 2400)], maxWidth: width, hasCaption: true
+            )
+            XCTAssertFalse(tall.cropsSingleItem)
+            XCTAssertLessThanOrEqual(tall.size.height, width * 1.9)
+        }
+    }
+
+    func testCaptionedAlbumsFillTheAvailableWidthIncludingLeadingPortrait() {
+        for count in 2...6 {
+            for size in [portrait, landscape, square] {
+                let grid = ChatMediaGridLayoutCalculator.layout(
+                    sizes: Array(repeating: size, count: count), maxWidth: 310, hasCaption: true
+                )
+                XCTAssertEqual(grid.size.width, 310)
+                XCTAssertEqual(grid.frames.map(\.maxX).max() ?? 0, 310, accuracy: 0.001)
+                XCTAssertLessThanOrEqual(grid.size.height, 310)
+                XCTAssertEqual(grid.frames.count, count)
+            }
         }
     }
 
